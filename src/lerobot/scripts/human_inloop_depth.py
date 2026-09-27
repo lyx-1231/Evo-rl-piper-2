@@ -468,11 +468,15 @@ def record_with_depth(cfg, record_function):
     serials = {}
     for name in cfg.depth.cameras:
         camera_config = camera_configs[name]
-        if camera_config.type != "opencv":
-            raise ValueError(f"Depth camera {name} requires an OpenCV RGB camera configuration.")
+        if camera_config.type not in {"opencv", "orbbec"}:
+            raise ValueError(f"Depth camera {name} requires an OpenCV or Orbbec RGB camera configuration.")
         if not all((camera_config.width, camera_config.height, camera_config.fps)):
             raise ValueError(f"Specify RGB width, height and fps for depth camera {name}.")
-        serials[name] = cfg.depth.serials.get(name) or serial_from_video_path(camera_config.index_or_path)
+        serials[name] = cfg.depth.serials.get(name) or (
+            camera_config.serial_number
+            if camera_config.type == "orbbec"
+            else serial_from_video_path(camera_config.index_or_path)
+        )
     if len(set(serials.values())) != len(serials):
         raise ValueError("Each depth view must refer to a different Orbbec camera serial.")
 

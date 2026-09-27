@@ -178,3 +178,6 @@ outputs/
 *.xml
 *.part
 AGENTS.md
+/datas/
+/outputs/
+/pretrained/

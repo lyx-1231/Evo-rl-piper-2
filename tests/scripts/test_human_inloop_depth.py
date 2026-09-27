@@ -489,9 +489,10 @@ def test_missing_device_does_not_fall_back_to_first_camera(monkeypatch):
         record_with_depth(config, lambda config: None)
 
 
+@pytest.mark.parametrize("camera_type", ["opencv", "orbbec"])
 @pytest.mark.parametrize("fail_start", [False, True])
 @pytest.mark.parametrize("align_to_color", [False, True])
-def test_sdk_stream_setup_and_cleanup(fail_start, align_to_color):
+def test_sdk_stream_setup_and_cleanup(fail_start, align_to_color, camera_type):
     from unittest.mock import Mock
 
     sdk = Mock()
@@ -506,7 +507,12 @@ def test_sdk_stream_setup_and_cleanup(fail_start, align_to_color):
         callback(fake_frames())
 
     pipeline.start.side_effect = start
-    config = OpenCVCameraConfig(index_or_path=0, width=3, height=2, fps=30)
+    if camera_type == "orbbec":
+        from lerobot.cameras.orbbec import OrbbecCameraConfig
+
+        config = OrbbecCameraConfig(serial_number="SERIAL", width=3, height=2, fps=30)
+    else:
+        config = OpenCVCameraConfig(index_or_path=0, width=3, height=2, fps=30)
     camera = OrbbecRGBDCamera(
         sdk, object(), config, DepthRecordConfig(width=3, height=2, align_to_color=align_to_color), "SERIAL"
     )
@@ -740,3 +746,88 @@ def test_real_sdk_software_projection_at_640_by_480(tmp_path):
         assert metadata["depth_scale_mm"] == 1.0
     finally:
         dataset.finalize()
+
+
+@pytest.mark.parametrize("enable_depth", [False, True])
+def test_cli_orbbec_rgb_config_with_optional_depth(enable_depth):
+    config = parse_config(
+        "--robot.cameras={head: {type: orbbec, serial_number: HEAD}, wrist: {type: orbbec, serial_number: WRIST}}",
+        f"--depth.enable={str(enable_depth).lower()}",
+    )
+    assert config.depth.enable is enable_depth
+    assert config.depth.serials == {}
+    assert config.robot.cameras["head"].serial_number == "HEAD"
+    assert config.robot.cameras["wrist"].serial_number == "WRIST"
+    assert all(camera.type == "orbbec" for camera in config.robot.cameras.values())
+
+
+@pytest.mark.parametrize("selected", [["head", "wrist"], ["wrist"]])
+@pytest.mark.parametrize("override_serial", [False, True])
+def test_orbbec_config_uses_existing_rgbd_pipeline(monkeypatch, selected, override_serial):
+    from lerobot.cameras.orbbec import OrbbecCamera
+    from lerobot.cameras.utils import make_cameras_from_configs
+
+    config = parse_config(
+        "--robot.cameras={head: {type: orbbec, serial_number: HEAD}, wrist: {type: orbbec, serial_number: WRIST}}",
+        "--depth.enable=true",
+        f"--depth.cameras={selected}",
+    )
+    if override_serial:
+        config.depth.serials = {"wrist": "WRIST_OVERRIDE"}
+    expected = {name: config.depth.serials.get(name, name.upper()) for name in selected}
+    requested = []
+    closed = []
+
+    def find_device(serial):
+        requested.append(serial)
+        return serial
+
+    devices = SimpleNamespace(get_device_by_serial_number=find_device)
+    monkeypatch.setitem(
+        sys.modules, "pyorbbecsdk",
+        SimpleNamespace(Context=lambda: SimpleNamespace(query_devices=lambda: devices)),
+    )
+
+    def unexpected_path_lookup(*args):
+        raise AssertionError("Orbbec configs must use their serial number, not a video path.")
+
+    monkeypatch.setattr(human_inloop_depth, "serial_from_video_path", unexpected_path_lookup)
+    monkeypatch.setattr(OrbbecRGBDCamera, "disconnect", lambda self: closed.append(self.serial))
+
+    def fake_robot_factory(robot_config):
+        return SimpleNamespace(cameras=make_cameras_from_configs(robot_config.cameras), is_connected=False)
+
+    def fake_record(record_config):
+        robot = make_robot_from_config(record_config.robot)
+        for name, camera in robot.cameras.items():
+            if name in selected:
+                assert isinstance(camera, OrbbecRGBDCamera)
+                assert camera.serial == expected[name]
+                assert camera.config is record_config.robot.cameras[name]
+                assert camera.depth_config is record_config.depth
+                assert camera.hole_filling_mode == ("FURTHEST" if name == "head" else None)
+            else:
+                assert isinstance(camera, OrbbecCamera)
+                assert not camera.is_connected
+        assert issubclass(LeRobotDataset, DepthDatasetMixin)
+        assert set(LeRobotDataset.depth_cameras) == set(selected)
+        return "rgbd"
+
+    monkeypatch.setitem(fake_record.__globals__, "make_robot_from_config", fake_robot_factory)
+    assert record_with_depth(config, fake_record) == "rgbd"
+    assert requested == list(expected.values())
+    assert sorted(closed) == sorted(expected.values())
+
+
+def test_orbbec_duplicate_serials_rejected_before_opening_devices(monkeypatch):
+    from unittest.mock import Mock
+
+    config = parse_config(
+        "--robot.cameras={head: {type: orbbec, serial_number: SAME}, wrist: {type: orbbec, serial_number: SAME}}",
+        "--depth.enable=true",
+    )
+    sdk = Mock()
+    monkeypatch.setitem(sys.modules, "pyorbbecsdk", sdk)
+    with pytest.raises(ValueError, match="different Orbbec camera serial"):
+        record_with_depth(config, lambda config: None)
+    sdk.Context.assert_not_called()
