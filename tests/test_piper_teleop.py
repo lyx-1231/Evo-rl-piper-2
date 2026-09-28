@@ -51,6 +51,11 @@ class FakeLogLevel:
 
 
 class FakePiperInterface:
+    # Observed 0x2A1 feedback: 01 00 01 01 00 00 00 00.
+    # The control channel and teaching state are independent.
+    drag_ctrl_mode = 0x01
+    drag_arm_status = 0x00
+
     def __init__(self, can_name, judge_flag=False, can_auto_init=True, logger_level=None):
         self.can_name = can_name
         self.judge_flag = judge_flag
@@ -58,6 +63,7 @@ class FakePiperInterface:
         self.logger_level = logger_level
         self.connected = False
         self.mode_commands = []
+        self.motion_ctrl_1_commands = []
         self.role_commands = []
         self.last_joint = None
         self.last_gripper = None
@@ -116,7 +122,14 @@ class FakePiperInterface:
         self._arm_status = SimpleNamespace(
             time_stamp=1.0,
             Hz=120.0,
-            arm_status=SimpleNamespace(ctrl_mode=0x01),
+            arm_status=SimpleNamespace(
+                ctrl_mode=0x01,
+                arm_status=0x00,
+                teach_status=0x00,
+                mode_feed=0x01,
+                motion_status=0x00,
+                err_code=0,
+            ),
         )
 
     def ConnectPort(self, can_init=False, piper_init=True, start_thread=True):
@@ -129,15 +142,36 @@ class FakePiperInterface:
         del thread_timeout
         self.connected = False
 
+    def MotionCtrl_1(self, *args):
+        self.motion_ctrl_1_commands.append(args)
+        self.command_log.append(("teach_mode", args))
+        if self._arm_status.arm_status.ctrl_mode == 0x06:
+            return
+        if args[2] == 0x01:
+            self._arm_status.arm_status.ctrl_mode = self.drag_ctrl_mode
+            self._arm_status.arm_status.teach_status = 0x01
+            self._arm_status.arm_status.arm_status = self.drag_arm_status
+        elif args[2] == 0x02:
+            self._arm_status.arm_status.ctrl_mode = 0x01
+            self._arm_status.arm_status.teach_status = 0x02
+            self._arm_status.arm_status.arm_status = 0x00
+
     def MotionCtrl_2(self, *args):
         self.mode_commands.append(args)
         self.command_log.append(("motion_mode", args))
+        if (
+            self._arm_status.arm_status.ctrl_mode not in {0x02, 0x06}
+            and self._arm_status.arm_status.teach_status != 0x01
+        ):
+            self._arm_status.arm_status.ctrl_mode = args[0]
 
     def MasterSlaveConfig(self, *args):
         self.role_commands.append(args)
         self.command_log.append(("role", args))
         if args and args[0] == 0xFC:
             self._arm_status.arm_status.ctrl_mode = 0x01
+            self._arm_status.arm_status.teach_status = 0x00
+            self._arm_status.arm_status.arm_status = 0x00
         elif args and args[0] == 0xFA:
             self._arm_status.arm_status.ctrl_mode = 0x06
 
@@ -168,22 +202,40 @@ class FakePiperInterface:
         return self._joint_ctrl
 
     def GetArmJointMsgs(self):
+        self._joint_state.time_stamp += 1.0
         return self._joint_state
 
     def GetArmGripperCtrl(self):
         return self._gripper_ctrl
 
     def GetArmGripperMsgs(self):
+        self._gripper_state.time_stamp += 1.0
         return self._gripper_state
 
     def GetArmHighSpdInfoMsgs(self):
         return self._high_spd
 
     def GetArmStatus(self):
+        self._arm_status.time_stamp += 1.0
         return self._arm_status
 
 
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, duration):
+        self.sleeps.append(duration)
+        self.now += duration
+
+
 def patch_fake_sdk(monkeypatch):
+    monkeypatch.setattr(piper_leader_module, "time", FakeClock())
+
     def fake_loader():
         return (FakePiperInterface, FakeLogLevel)
 
@@ -372,7 +424,15 @@ def test_piper_leader_switches_between_manual_and_policy_control(monkeypatch):
         assert teleop.arm.role_commands[-1] == (0xFC, 0x00, 0x00, 0x00)
         assert teleop.arm.mode_commands[-1][:3] == (0x01, 0x01, teleop.config.command_speed_ratio)
         assert teleop.arm.enable_calls == 1
-        assert [name for name, _ in teleop.arm.command_log[:3]] == ["role", "motion_mode", "enable"]
+        assert teleop.arm.command_log[:6] == [
+            ("teach_mode", (0, 0, 2)),
+            ("teach_mode", (0, 0, 0)),
+            ("role", (0xFC, 0, 0, 0)),
+            ("motion_mode", (1, 1, 15, 0)),
+            ("enable", ()),
+            ("motion_mode", (1, 1, 100, 0)),
+        ]
+        assert piper_leader_module.time.sleeps[-5:] == [0.15, 0.15, 0.25, 0.1, 0.15]
 
         role_count = len(teleop.arm.role_commands)
         action = {
@@ -389,8 +449,17 @@ def test_piper_leader_switches_between_manual_and_policy_control(monkeypatch):
         assert teleop.arm.last_joint == (1000, 2000, 3000, 4000, 5000, 6000)
         assert teleop.arm.last_gripper[0] == 7000
 
+        teleop.arm.command_log.clear()
         teleop.set_manual_control(True)
-        assert teleop.arm.role_commands[-1] == (0xFA, 0x00, 0x00, 0x00)
+        assert teleop.arm.command_log == [
+            ("teach_mode", (0, 0, 2)),
+            ("teach_mode", (0, 0, 0)),
+            ("role", (0xFC, 0, 0, 0)),
+            ("role", (0xFA, 0, 0, 0)),
+            ("teach_mode", (0, 0, 1)),
+        ]
+        assert piper_leader_module.time.sleeps[-5:] == [0.1, 0.1, 0.2, 0.2, 0.2]
+        assert teleop.arm.disable_calls == 0
         assert teleop.arm.joint_mit_calls == []
     finally:
         teleop.disconnect()
@@ -406,6 +475,148 @@ def test_piper_leader_policy_mode_reads_feedback(monkeypatch):
         assert action["joint_1.pos"] == 11.0
         assert action["joint_2.pos"] == 21.0
         assert action["gripper.pos"] == 43.0
+    finally:
+        teleop.disconnect()
+
+
+def test_piper_leader_retries_role_switch_after_manual_reset(monkeypatch):
+    patch_fake_sdk(monkeypatch)
+    teleop = PiperLeader(PiperLeaderConfig(port="can1", startup_sleep_s=0, enable_timeout_s=0.3))
+    teleop.connect()
+    try:
+        teleop.set_manual_control(False)  # First policy episode.
+        teleop.set_manual_control(True)  # Manual environment reset.
+        switch_role = teleop.arm.MasterSlaveConfig
+        attempts = []
+
+        def lose_first_follower_command(*args):
+            attempts.append(args)
+            if len(attempts) > 1:
+                switch_role(*args)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(teleop.arm, "MasterSlaveConfig", lose_first_follower_command)
+            teleop.set_manual_control(False)  # Second policy episode.
+
+        assert teleop.arm.GetArmStatus().arm_status.ctrl_mode == 0x01
+        assert len(attempts) >= 2
+        assert teleop._manual_control_enabled is False
+    finally:
+        teleop.disconnect()
+
+
+@pytest.mark.parametrize("stale_status", [False, True])
+def test_piper_leader_rejects_unconfirmed_policy_mode(monkeypatch, stale_status):
+    patch_fake_sdk(monkeypatch)
+    teleop = PiperLeader(PiperLeaderConfig(port="can1", startup_sleep_s=0, enable_timeout_s=0.02))
+    teleop.connect()
+    try:
+        # Enabled motors do not confirm that the arm accepts policy commands.
+        teleop.arm.is_enabled = True
+        with monkeypatch.context() as patch:
+            patch.setattr(teleop.arm, "MasterSlaveConfig", lambda *args: None)
+            if stale_status:
+                teleop.arm._arm_status.arm_status.ctrl_mode = 0x01
+                patch.setattr(teleop.arm, "GetArmStatus", lambda: teleop.arm._arm_status)
+            with pytest.raises(RuntimeError, match="CAN control mode"):
+                teleop.send_feedback(dict.fromkeys(PIPER_ACTION_KEYS, 1.0))
+
+        assert teleop._manual_control_enabled is None
+        assert teleop.arm.last_joint is None
+    finally:
+        teleop.disconnect()
+
+
+def test_piper_leader_recovers_hardware_mode_despite_cached_policy_state(monkeypatch):
+    patch_fake_sdk(monkeypatch)
+    teleop = PiperLeader(PiperLeaderConfig(port="can1", manual_control=False, startup_sleep_s=0))
+    teleop.connect()
+    try:
+        # Firmware is in teaching mode while the Python cache still says False.
+        teleop.arm._arm_status.arm_status.ctrl_mode = 0x06
+        teleop.send_feedback(dict.fromkeys(PIPER_ACTION_KEYS, 1.0))
+        assert teleop.arm.GetArmStatus().arm_status.ctrl_mode == 0x01
+        assert teleop.arm.last_joint == (1000,) * 6
+    finally:
+        teleop.disconnect()
+
+
+@pytest.mark.parametrize("sync_gripper", [False, True])
+def test_piper_leader_manual_seed_waits_for_new_feedback(monkeypatch, sync_gripper):
+    patch_fake_sdk(monkeypatch)
+    teleop = PiperLeader(
+        PiperLeaderConfig(port="can1", manual_control=False, startup_sleep_s=0, sync_gripper=sync_gripper)
+    )
+    teleop.connect()
+    try:
+        joint_reads = 0
+        gripper_reads = 0
+
+        def delayed_joint_feedback():
+            nonlocal joint_reads
+            joint_reads += 1
+            if joint_reads >= 4:
+                teleop.arm._joint_state.time_stamp += 1.0
+                teleop.arm._joint_state.joint_state.joint_1 = 77000
+            return teleop.arm._joint_state
+
+        def delayed_gripper_feedback():
+            nonlocal gripper_reads
+            gripper_reads += 1
+            if gripper_reads >= 6:
+                teleop.arm._gripper_state.time_stamp += 1.0
+                teleop.arm._gripper_state.gripper_state.grippers_angle = 88000
+            return teleop.arm._gripper_state
+
+        monkeypatch.setattr(teleop.arm, "GetArmJointMsgs", delayed_joint_feedback)
+        monkeypatch.setattr(teleop.arm, "GetArmGripperMsgs", delayed_gripper_feedback)
+        teleop.set_manual_control(True)
+        action = teleop.get_action()
+        assert action["joint_1.pos"] == 77.0
+        assert action["gripper.pos"] == (88.0 if sync_gripper else 0.0)
+    finally:
+        teleop.disconnect()
+
+
+def test_piper_leader_manual_seed_times_out_on_cached_feedback(monkeypatch):
+    patch_fake_sdk(monkeypatch)
+    teleop = PiperLeader(
+        PiperLeaderConfig(port="can1", manual_control=False, startup_sleep_s=0, enable_timeout_s=0.02)
+    )
+    teleop.connect()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(teleop.arm, "GetArmJointMsgs", lambda: teleop.arm._joint_state)
+            patch.setattr(teleop.arm, "GetArmGripperMsgs", lambda: teleop.arm._gripper_state)
+            with pytest.raises(RuntimeError, match="fresh Piper feedback"):
+                teleop.set_manual_control(True)
+        assert teleop._manual_control_enabled is None
+        assert teleop._manual_action is None
+        assert teleop.arm.role_commands[-1][0] == 0xFC
+    finally:
+        teleop.disconnect()
+
+
+def test_piper_leader_keeps_manual_frames_received_during_role_switch(monkeypatch):
+    patch_fake_sdk(monkeypatch)
+    teleop = PiperLeader(PiperLeaderConfig(port="can1", manual_control=False, startup_sleep_s=0))
+    teleop.connect()
+    switch_role = teleop.arm.MasterSlaveConfig
+
+    def publish_manual_frames(*args):
+        switch_role(*args)
+        if args[0] == 0xFA:
+            teleop.arm._joint_ctrl.time_stamp += 1
+            teleop.arm._joint_ctrl.joint_ctrl.joint_1 = 77000
+            teleop.arm._gripper_ctrl.time_stamp += 1
+            teleop.arm._gripper_ctrl.gripper_ctrl.grippers_angle = 88000
+
+    try:
+        monkeypatch.setattr(teleop.arm, "MasterSlaveConfig", publish_manual_frames)
+        teleop.set_manual_control(True)
+        action = teleop.get_action()
+        assert action["joint_1.pos"] == 77.0
+        assert action["gripper.pos"] == 88.0
     finally:
         teleop.disconnect()
 
@@ -717,3 +928,205 @@ def test_bimanual_piper_leader_uses_process_proxy_by_default(monkeypatch):
 
     assert isinstance(teleop.left_arm, DummyProxy)
     assert isinstance(teleop.right_arm, DummyProxy)
+
+
+@pytest.mark.parametrize("ctrl_mode", [0x01, 0x02])
+@pytest.mark.parametrize("arm_status", [0x00, 0x0B])
+def test_piper_drag_teach_switches_without_changing_hardware_role(monkeypatch, ctrl_mode, arm_status):
+    patch_fake_sdk(monkeypatch)
+    monkeypatch.setattr(FakePiperInterface, "drag_ctrl_mode", ctrl_mode)
+    monkeypatch.setattr(FakePiperInterface, "drag_arm_status", arm_status)
+    teleop = PiperLeader(PiperLeaderConfig(port="can1", manual_control_mode="drag_teach", startup_sleep_s=0))
+    teleop.connect()
+    try:
+        assert teleop.arm.GetArmStatus().arm_status.ctrl_mode == ctrl_mode
+        assert teleop.arm.GetArmStatus().arm_status.teach_status == 0x01
+        assert teleop.arm.last_gripper[2] == 0x00
+        commands = list(teleop.arm.motion_ctrl_1_commands)
+        teleop.set_manual_control(True)
+        assert teleop.arm.motion_ctrl_1_commands == commands
+        for _ in range(3):
+            teleop.send_feedback(dict.fromkeys(PIPER_ACTION_KEYS, 1.0))
+            assert teleop.arm.GetArmStatus().arm_status.ctrl_mode == 0x01
+            assert teleop.arm.last_joint == (1000,) * 6
+            assert teleop.arm.last_gripper[2] == 0x01
+            teleop.set_manual_control(True)
+            assert teleop.arm.GetArmStatus().arm_status.ctrl_mode == ctrl_mode
+            assert teleop.arm.GetArmStatus().arm_status.teach_status == 0x01
+
+        # Runtime dragging reads measured angles, not hardware-leader command frames.
+        teleop.arm._joint_state.joint_state.joint_1 = 77000
+        teleop.arm._gripper_state.gripper_state.grippers_angle = 88000
+        action = teleop.get_action()
+        assert action["joint_1.pos"] == 77.0
+        assert action["gripper.pos"] == 88.0
+    finally:
+        teleop.disconnect()
+
+    assert teleop.arm.role_commands == [(0xFC, 0, 0, 0)]
+    assert all(command[:2] == (0, 0) for command in teleop.arm.motion_ctrl_1_commands)
+    assert teleop.arm.disable_calls == 0
+
+
+def test_piper_drag_teach_failure_does_not_fall_back_to_hardware_leader(monkeypatch):
+    patch_fake_sdk(monkeypatch)
+    teleop = PiperLeader(
+        PiperLeaderConfig(
+            port="can1",
+            manual_control=False,
+            manual_control_mode="drag_teach",
+            startup_sleep_s=0,
+            enable_timeout_s=0.02,
+        )
+    )
+    teleop.connect()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(teleop.arm, "MotionCtrl_1", lambda *args: None)
+            with pytest.raises(RuntimeError, match="did not confirm drag teaching mode"):
+                teleop.set_manual_control(True)
+        assert teleop._manual_control_enabled is None
+        assert teleop.arm.role_commands == [(0xFC, 0, 0, 0)]
+        assert teleop.arm.last_joint is None
+    finally:
+        teleop.disconnect()
+
+
+@pytest.mark.parametrize("cached_policy", [False, True])
+def test_piper_drag_teach_blocks_policy_until_teaching_exits(monkeypatch, cached_policy):
+    patch_fake_sdk(monkeypatch)
+    teleop = PiperLeader(
+        PiperLeaderConfig(
+            port="can1",
+            manual_control=cached_policy is False,
+            manual_control_mode="drag_teach",
+            startup_sleep_s=0,
+            enable_timeout_s=0.02,
+        )
+    )
+    teleop.connect()
+    try:
+        if cached_policy:
+            # Firmware entered teaching without changing the CAN control channel.
+            teleop.arm.MotionCtrl_1(0, 0, 1)
+        assert teleop.arm.GetArmStatus().arm_status.ctrl_mode == 0x01
+        assert teleop.arm.GetArmStatus().arm_status.teach_status == 0x01
+        gripper_calls = list(teleop.arm.gripper_calls)
+        with monkeypatch.context() as patch:
+            patch.setattr(teleop.arm, "MotionCtrl_1", lambda *args: None)
+            with pytest.raises(RuntimeError, match="CAN control mode") as exc_info:
+                teleop.send_feedback(dict.fromkeys(PIPER_ACTION_KEYS, 1.0))
+        assert "teach_status=0x01" in str(exc_info.value)
+        assert "arm_status=0x00" in str(exc_info.value)
+        assert teleop.arm.last_joint is None
+        assert teleop.arm.gripper_calls == gripper_calls
+        assert teleop._manual_control_enabled is None
+    finally:
+        teleop.disconnect()
+
+
+def test_piper_drag_teach_restores_manual_mode_when_only_teach_status_changes(monkeypatch):
+    patch_fake_sdk(monkeypatch)
+    teleop = PiperLeader(PiperLeaderConfig(port="can1", manual_control_mode="drag_teach", startup_sleep_s=0))
+    teleop.connect()
+    try:
+        teleop.arm.MotionCtrl_1(0, 0, 2)
+        assert teleop._manual_control_enabled is True
+        assert teleop.arm.GetArmStatus().arm_status.ctrl_mode == 0x01
+        previous_count = len(teleop.arm.motion_ctrl_1_commands)
+        teleop.set_manual_control(True)
+        assert teleop.arm.GetArmStatus().arm_status.teach_status == 0x01
+        assert len(teleop.arm.motion_ctrl_1_commands) == previous_count + 1
+    finally:
+        teleop.disconnect()
+
+
+@pytest.mark.parametrize(
+    ("ctrl_mode", "teach_status", "arm_status", "err_code"),
+    [
+        (0x01, 0x00, 0x00, 0),
+        (0x02, 0x02, 0x00, 0),
+        (0x01, 0x03, 0x0C, 0),
+        (0x01, 0x01, 0x01, 0),
+        (0x01, 0x01, 0x08, 0),
+        (0x01, 0x01, 0x00, 0x0100),
+        (0x06, 0x01, 0x00, 0),
+    ],
+)
+def test_piper_drag_teach_requires_recording_feedback_without_faults(
+    monkeypatch, ctrl_mode, teach_status, arm_status, err_code
+):
+    patch_fake_sdk(monkeypatch)
+    teleop = PiperLeader(
+        PiperLeaderConfig(
+            port="can1",
+            manual_control=False,
+            manual_control_mode="drag_teach",
+            startup_sleep_s=0,
+            enable_timeout_s=0.02,
+        )
+    )
+    teleop.connect()
+    status = teleop.arm._arm_status.arm_status
+    try:
+        status.ctrl_mode, status.teach_status = ctrl_mode, teach_status
+        status.arm_status, status.err_code = arm_status, err_code
+        with monkeypatch.context() as patch:
+            patch.setattr(teleop.arm, "MotionCtrl_1", lambda *args: None)
+            with pytest.raises(RuntimeError, match="did not confirm drag teaching mode") as exc_info:
+                teleop.set_manual_control(True)
+        message = str(exc_info.value)
+        assert f"ctrl_mode=0x{ctrl_mode:02X}" in message
+        assert f"teach_status=0x{teach_status:02X}" in message
+        assert f"arm_status=0x{arm_status:02X}" in message
+        assert f"err_code=0x{err_code:04X}" in message
+        assert teleop._manual_control_enabled is None
+        assert teleop.arm.role_commands == [(0xFC, 0, 0, 0)]
+    finally:
+        status.ctrl_mode, status.teach_status = 0x01, 0x00
+        status.arm_status, status.err_code = 0x00, 0
+        teleop.disconnect()
+
+
+@pytest.mark.parametrize("manual_control", [False, True])
+def test_piper_drag_teach_rejects_stale_transition_feedback(monkeypatch, manual_control):
+    patch_fake_sdk(monkeypatch)
+    teleop = PiperLeader(
+        PiperLeaderConfig(
+            port="can1",
+            manual_control=False,
+            manual_control_mode="drag_teach",
+            startup_sleep_s=0,
+            enable_timeout_s=0.02,
+        )
+    )
+    teleop.connect()
+    try:
+        if not manual_control:
+            teleop.set_manual_control(True)
+        with monkeypatch.context() as patch:
+            patch.setattr(teleop.arm, "GetArmStatus", lambda: teleop.arm._arm_status)
+            with pytest.raises(RuntimeError, match="did not confirm"):
+                teleop.set_manual_control(manual_control)
+        assert teleop._manual_control_enabled is None
+        assert teleop.arm.last_joint is None
+    finally:
+        teleop.disconnect()
+
+
+def test_piper_rejects_unknown_manual_control_mode():
+    with pytest.raises(ValueError, match="manual_control_mode"):
+        PiperLeaderConfig(port="can1", manual_control_mode="invalid")
+
+
+def test_bimanual_piper_forwards_manual_control_mode(monkeypatch):
+    patch_fake_sdk(monkeypatch)
+    teleop = BiPiperLeader(
+        BiPiperLeaderConfig(
+            left_arm_config=PiperLeaderConfigBase(port="can1", manual_control_mode="drag_teach"),
+            right_arm_config=PiperLeaderConfigBase(port="can3", manual_control_mode="drag_teach"),
+            process_isolation=False,
+        )
+    )
+    assert teleop.left_arm.config.manual_control_mode == "drag_teach"
+    assert teleop.right_arm.config.manual_control_mode == "drag_teach"

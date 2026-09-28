@@ -32,8 +32,9 @@ class PiperLeaderConfigBase:
     log_level: str = "WARNING"
     startup_sleep_s: float = 0.1
 
-    # Initial role: True uses hardware leader drag (0xFA); False accepts policy commands (0xFC).
+    # Initial control state: True allows manual dragging; False accepts policy commands.
     manual_control: bool = True
+    manual_control_mode: str = "auto"
 
     # Gripper handling
     sync_gripper: bool = True
@@ -42,7 +43,7 @@ class PiperLeaderConfigBase:
 
     # Command mode for send_feedback
     command_speed_ratio: int = 100
-    command_high_follow: bool = True
+    command_high_follow: bool = False
     mode_refresh_interval_s: float = 1.0
     enable_timeout_s: float = 3.0
 
@@ -51,6 +52,8 @@ class PiperLeaderConfigBase:
 
 
 def _validate_piper_leader_config(config: PiperLeaderConfigBase) -> None:
+    if config.manual_control_mode not in {"auto", "hardware_leader", "drag_teach"}:
+        raise ValueError("`manual_control_mode` must be auto, hardware_leader, or drag_teach.")
     if not (0 <= config.command_speed_ratio <= 100):
         raise ValueError("`command_speed_ratio` must be between 0 and 100.")
     if config.mode_refresh_interval_s < 0:

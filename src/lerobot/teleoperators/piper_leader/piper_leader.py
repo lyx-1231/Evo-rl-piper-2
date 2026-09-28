@@ -53,6 +53,7 @@ class PiperLeader(Teleoperator):
         self.config = config
         self._is_connected = False
         self._manual_control_enabled: bool | None = None
+        self._follower_role_configured = False
         self._manual_action: RobotAction | None = None
         self._last_control_joint_timestamp = 0.0
         self._last_control_gripper_timestamp = 0.0
@@ -87,6 +88,7 @@ class PiperLeader(Teleoperator):
 
         self._is_connected = True
         self._manual_control_enabled = None
+        self._follower_role_configured = False
         self._manual_action = None
         try:
             self.configure()
@@ -138,25 +140,181 @@ class PiperLeader(Teleoperator):
             logger.debug("Could not read current gripper angle before setting enable=%s.", enabled)
         self._send_gripper_ctrl(gripper_pos_raw, enabled)
 
+    @staticmethod
+    def _drag_teach_mode_confirmed(status: Any) -> bool:
+        feedback = status.arm_status
+        # 0x2A1 reports the control channel and teaching state separately.
+        # The observed firmware keeps ctrl_mode=CAN while teach_status=RECORDING.
+        return (
+            int(feedback.ctrl_mode) in (0x01, 0x02)
+            and int(feedback.teach_status) == 0x01
+            and int(feedback.arm_status) in (0x00, 0x0B)
+            and int(feedback.err_code) == 0
+        )
+
+    def _command_mode_confirmed(self, status: Any) -> bool:
+        feedback = status.arm_status
+        if int(feedback.ctrl_mode) != 0x01:
+            return False
+        return (
+            int(feedback.teach_status) in (0x00, 0x02)
+            and int(feedback.arm_status) == 0x00
+            and int(feedback.err_code) == 0
+        )
+
+    @staticmethod
+    def _format_control_status(status: Any) -> str:
+        feedback = status.arm_status
+        return (
+            f"ctrl_mode=0x{int(feedback.ctrl_mode):02X}, "
+            f"teach_status=0x{int(feedback.teach_status):02X}, "
+            f"arm_status=0x{int(feedback.arm_status):02X}, "
+            f"err_code=0x{int(feedback.err_code):04X}, "
+            f"status_timestamp={status.time_stamp}"
+        )
+
+    def _stop_teaching(self, settle_s: float) -> None:
+        self.arm.MotionCtrl_1(0x00, 0x00, 0x02)
+        time.sleep(settle_s)
+        self.arm.MotionCtrl_1(0x00, 0x00, 0x00)
+        time.sleep(settle_s)
+
+    def _prepare_command_mode(self, enable_timeout_s: float) -> None:
+        if self.config.manual_control_mode == "drag_teach":
+            if not self._follower_role_configured:
+                set_piper_role(self.arm, PIPER_ROLE_FOLLOWER)
+            self.arm.MotionCtrl_1(0x00, 0x00, 0x02)
+            self._send_command_mode()
+        else:
+            self._stop_teaching(0.15)
+            set_piper_role(self.arm, PIPER_ROLE_FOLLOWER)
+            time.sleep(0.25)
+            self.arm.MotionCtrl_2(0x01, 0x01, min(15, self.config.command_speed_ratio), 0x00)
+            time.sleep(0.1)
+        if not wait_enable_piper(self.arm, enable_timeout_s):
+            raise RuntimeError(
+                f"[{self.config.port}] Piper leader did not enable after switching to follower role."
+            )
+        if self.config.manual_control_mode != "drag_teach":
+            time.sleep(0.15)
+
+    def _enter_command_mode(self) -> None:
+        status_timestamp = self.arm.GetArmStatus().time_stamp
+        self._prepare_command_mode(self.config.enable_timeout_s)
+        deadline = time.monotonic() + self.config.enable_timeout_s
+        attempts = 1
+        while True:
+            retry_at = min(deadline, time.monotonic() + 0.1)
+            while True:
+                status = self.arm.GetArmStatus()
+                if status.time_stamp > status_timestamp and self._command_mode_confirmed(status):
+                    self._follower_role_configured = True
+                    if self.config.manual_control_mode != "drag_teach":
+                        self._send_command_mode()
+                    logger.info(
+                        "[%s] Piper leader CAN control mode confirmed (attempts=%d, %s).",
+                        self.config.port,
+                        attempts,
+                        self._format_control_status(status),
+                    )
+                    return
+                remaining_s = retry_at - time.monotonic()
+                if remaining_s <= 0:
+                    break
+                time.sleep(min(0.01, remaining_s))
+
+            if time.monotonic() >= deadline:
+                hint = "Check the reported teaching state and arm faults before retrying."
+                if status.time_stamp <= status_timestamp:
+                    hint = (
+                        "No fresh status was received after exiting teaching and restoring the follower role. "
+                        "Check the CAN connection and the arm's current control state."
+                    )
+                raise RuntimeError(
+                    f"[{self.config.port}] Piper leader did not confirm CAN control mode "
+                    f"({self._format_control_status(status)}, previous_timestamp={status_timestamp}). "
+                    f"{hint}"
+                )
+            if attempts == 1:
+                logger.warning(
+                    "[%s] Piper leader has not confirmed CAN control mode (%s); "
+                    "retrying control-mode transition.",
+                    self.config.port,
+                    self._format_control_status(status),
+                )
+            attempts += 1
+            self._prepare_command_mode(max(0.0, deadline - time.monotonic()))
+
+    def _enter_drag_teach_mode(self) -> None:
+        if not self._follower_role_configured:
+            self._enter_command_mode()
+
+        status_timestamp = self.arm.GetArmStatus().time_stamp
+        deadline = time.monotonic() + self.config.enable_timeout_s
+        while True:
+            # The SDK documents 0x01/0x02 as entering/exiting runtime drag teaching.
+            # Never use emergency-stop recovery here: ResetPiper can drop the arm.
+            self.arm.MotionCtrl_1(0x00, 0x00, 0x01)
+            retry_at = min(deadline, time.monotonic() + 0.1)
+            while True:
+                status = self.arm.GetArmStatus()
+                if status.time_stamp > status_timestamp and self._drag_teach_mode_confirmed(status):
+                    logger.info(
+                        "[%s] Piper leader drag teaching mode confirmed (%s).",
+                        self.config.port,
+                        self._format_control_status(status),
+                    )
+                    return
+                remaining_s = retry_at - time.monotonic()
+                if remaining_s <= 0:
+                    break
+                time.sleep(min(0.01, remaining_s))
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"[{self.config.port}] Piper leader did not confirm drag teaching mode "
+                    f"({self._format_control_status(status)}, previous_timestamp={status_timestamp}). "
+                    "Check the reported teaching state, arm faults, and firmware support for "
+                    "MotionCtrl_1 drag teaching; no hardware leader-role fallback was attempted."
+                )
+
     def set_manual_control(self, enabled: bool) -> None:
         if not self._is_connected:
             raise RuntimeError(f"{self} is not connected.")
         if enabled == self._manual_control_enabled:
-            return
+            if enabled and self.config.manual_control_mode != "drag_teach":
+                return
+            status = self.arm.GetArmStatus()
+            confirmed = (
+                self._drag_teach_mode_confirmed(status) if enabled else self._command_mode_confirmed(status)
+            )
+            if status.time_stamp > 0 and confirmed:
+                return
+            logger.warning(
+                "[%s] Piper leader left the requested control mode; restoring manual_control=%s.",
+                self.config.port,
+                enabled,
+            )
 
         self._manual_control_enabled = None
         if enabled:
             self._manual_action = None
             seed_action = None
-            try:
+            joint_timestamp = self.arm.GetArmJointMsgs().time_stamp
+            gripper_timestamp = self.arm.GetArmGripperMsgs().time_stamp if self.config.sync_gripper else 0.0
+            if self.config.manual_control_mode == "drag_teach":
+                self._enter_drag_teach_mode()
+                seed_action = self._wait_for_feedback_action(joint_timestamp, gripper_timestamp)
+                if self.config.sync_gripper:
+                    self._set_gripper_enabled(False)
+            else:
+                self._stop_teaching(0.1)
                 set_piper_role(self.arm, PIPER_ROLE_FOLLOWER)
-                seed_action = self._wait_for_feedback_action()
-            finally:
-                set_piper_role(self.arm, PIPER_ROLE_LEADER)
+                time.sleep(0.2)
+                seed_action = self._wait_for_feedback_action(joint_timestamp, gripper_timestamp)
 
             if seed_action is None:
                 raise RuntimeError(
-                    f"[{self.config.port}] no complete Piper feedback received while initializing "
+                    f"[{self.config.port}] no complete fresh Piper feedback received while initializing "
                     "manual control."
                 )
 
@@ -165,42 +323,50 @@ class PiperLeader(Teleoperator):
             self._last_control_gripper_timestamp = (
                 self.arm.GetArmGripperCtrl().time_stamp if self.config.sync_gripper else 0.0
             )
+            if self.config.manual_control_mode != "drag_teach":
+                set_piper_role(self.arm, PIPER_ROLE_LEADER)
+                self._follower_role_configured = False
+                time.sleep(0.2)
+                self.arm.MotionCtrl_1(0x00, 0x00, 0x01)
+                time.sleep(0.2)
         else:
             self._manual_action = None
-            set_piper_role(self.arm, PIPER_ROLE_FOLLOWER)
-            self._send_command_mode()
-            if not wait_enable_piper(self.arm, self.config.enable_timeout_s):
-                raise RuntimeError(
-                    f"[{self.config.port}] Piper leader did not enable after switching to follower role."
-                )
+            self._enter_command_mode()
             if self.config.sync_gripper:
                 self._set_gripper_enabled(True)
 
         self._manual_control_enabled = enabled
 
     def configure(self) -> None:
+        logger.info("[%s] Piper manual control mode: %s.", self.config.port, self.config.manual_control_mode)
         self.set_manual_control(self.config.manual_control)
 
-    def _read_joint_from_feedback(self) -> dict[str, float] | None:
+    def _read_joint_from_feedback(self, after_timestamp: float = 0.0) -> dict[str, float] | None:
         message = self.arm.GetArmJointMsgs()
-        if message.time_stamp <= 0:
+        if message.time_stamp <= after_timestamp:
             return None
         return {
             f"{joint_name}.pos": milli_to_unit(getattr(message.joint_state, joint_name))
             for joint_name in PIPER_JOINT_NAMES
         }
 
-    def _read_gripper_from_feedback(self) -> float | None:
+    def _read_gripper_from_feedback(self, after_timestamp: float = 0.0) -> float | None:
         message = self.arm.GetArmGripperMsgs()
-        if message.time_stamp <= 0:
+        if message.time_stamp <= after_timestamp:
             return None
         return abs(milli_to_unit(message.gripper_state.grippers_angle))
 
-    def _wait_for_feedback_action(self) -> RobotAction | None:
+    def _wait_for_feedback_action(
+        self, joint_timestamp: float, gripper_timestamp: float
+    ) -> RobotAction | None:
+        # SDK getters retain messages from earlier roles/episodes. Seed manual
+        # control only after both joint and gripper feedback have advanced.
         deadline = time.monotonic() + self.config.enable_timeout_s
         while True:
-            action = self._read_joint_from_feedback()
-            gripper_pos = self._read_gripper_from_feedback() if self.config.sync_gripper else 0.0
+            action = self._read_joint_from_feedback(joint_timestamp)
+            gripper_pos = (
+                self._read_gripper_from_feedback(gripper_timestamp) if self.config.sync_gripper else 0.0
+            )
             if action is not None and gripper_pos is not None:
                 action["gripper.pos"] = gripper_pos
                 return action
@@ -236,9 +402,9 @@ class PiperLeader(Teleoperator):
         return dict(self._manual_action)
 
     def _read_raw_action(self) -> RobotAction:
-        if self._manual_control_enabled is True:
+        if self._manual_control_enabled is True and self.config.manual_control_mode != "drag_teach":
             return self._read_manual_action()
-        elif self._manual_control_enabled is False:
+        elif self._manual_control_enabled is not None:
             action = self._read_joint_from_feedback()
             gripper_pos = self._read_gripper_from_feedback() if self.config.sync_gripper else None
         else:

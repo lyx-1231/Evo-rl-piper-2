@@ -108,8 +108,7 @@ class _PiperLeaderProcessProxy:
         if response["ok"]:
             return response.get("result")
         raise RuntimeError(
-            f"bi_piper leader worker command '{command}' failed: {response['error']}\n"
-            f"{response['traceback']}"
+            f"bi_piper leader worker command '{command}' failed: {response['error']}\n{response['traceback']}"
         )
 
     def connect(self) -> None:
@@ -172,6 +171,7 @@ class BiPiperLeader(Teleoperator):
         "log_level",
         "startup_sleep_s",
         "manual_control",
+        "manual_control_mode",
         "sync_gripper",
         "gripper_effort_default",
         "gripper_status_code",

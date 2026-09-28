@@ -153,6 +153,15 @@ def human_inloop_record(cfg: HumanInloopRecordConfig):
     if cfg.collector_policy_id_policy is None:
         cfg.collector_policy_id_policy = infer_collector_policy_version(cfg.policy)
     if cfg.policy is not None:
+        teleop_type = cfg.teleop.type
+        piper_configs = []
+        if teleop_type in {"piper_leader", "piperx_leader"}:
+            piper_configs = [cfg.teleop]
+        elif teleop_type in {"bi_piper_leader", "bi_piperx_leader"}:
+            piper_configs = [cfg.teleop.left_arm_config, cfg.teleop.right_arm_config]
+        for teleop_config in piper_configs:
+            if teleop_config.manual_control_mode == "auto":
+                teleop_config.manual_control_mode = "hardware_leader"
         failure_reset_controller = _HumanInloopFailureResetController(cfg)
         cfg._on_record_connected = failure_reset_controller.on_record_connected
         cfg._on_record_episode_outcome = failure_reset_controller.on_episode_outcome
