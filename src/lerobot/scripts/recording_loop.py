@@ -112,6 +112,7 @@ def record_loop(
     collector_policy_id_policy: str = "policy",
     collector_policy_id_human: str = "human",
     acp_inference: ACPInferenceConfig | None = None,
+    vlac_detector: Any | None = None,
     communication_retry_timeout_s: float = 2.0,
     communication_retry_interval_s: float = 0.1,
 ):
@@ -269,6 +270,18 @@ def record_loop(
 
         # Get robot observation
         obs = robot.get_observation()
+
+        # The monitor only consumes existing RGB observations; it never opens a camera.
+        if vlac_detector is not None:
+            vlac_detector.update(
+                obs,
+                policy_active=(
+                    policy is not None
+                    and preprocessor is not None
+                    and postprocessor is not None
+                    and not (intervention_enabled and intervention_state == INTERVENTION_STATE_ACTIVE)
+                ),
+            )
 
         # Applies a pipeline to the raw robot observation, default is IdentityProcessor
         obs_processed = robot_observation_processor(obs)

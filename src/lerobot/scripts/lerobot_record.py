@@ -369,6 +369,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
     dataset = None
     listener = None
     policy_sync_executor = None
+    vlac_detector = None
 
     try:
         if cfg.resume:
@@ -425,6 +426,22 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
         )
         collector_policy_id_human = cfg.collector_policy_id_human
 
+        vlac_config = getattr(cfg, "vlac", None)
+        if vlac_config is not None and vlac_config.enable:
+            from lerobot.scripts.vlac_intervention_detector import VLACInterventionDetector
+
+            if policy is None:
+                raise ValueError("vlac.enable=true requires a policy for rollout monitoring.")
+            if vlac_config.camera_key not in robot.observation_features:
+                raise ValueError(f"VLAC camera {vlac_config.camera_key!r} is missing from robot observations.")
+            camera = getattr(robot, "cameras", {}).get(vlac_config.camera_key)
+            color_mode = getattr(getattr(camera, "config", None), "color_mode", "rgb")
+            if getattr(color_mode, "value", color_mode) != "rgb":
+                raise ValueError("VLAC requires the monitored camera to use color_mode=rgb.")
+            vlac_detector = VLACInterventionDetector(vlac_config, task=cfg.dataset.single_task)
+            # Load and warm up VLAC before the robot/camera is connected.
+            vlac_detector.start()
+
         robot.connect()
         if teleop is not None:
             teleop.connect()
@@ -459,6 +476,8 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                 if events["stop_recording"]:
                     break
                 log_say(f"Recording episode {dataset.num_episodes}", cfg.play_sounds)
+                if vlac_detector is not None:
+                    vlac_detector.begin_episode()
                 record_loop(
                     robot=robot,
                     events=events,
@@ -480,9 +499,13 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                     collector_policy_id_policy=collector_policy_id_policy,
                     collector_policy_id_human=collector_policy_id_human,
                     acp_inference=cfg.acp_inference,
+                    vlac_detector=vlac_detector,
                     communication_retry_timeout_s=cfg.communication_retry_timeout_s,
                     communication_retry_interval_s=cfg.communication_retry_interval_s,
                 )
+
+                if vlac_detector is not None:
+                    vlac_detector.end_episode()
 
                 if dataset.episode_buffer["size"] == 0:
                     logging.warning("Episode %s has no frames; skipping empty episode.", dataset.num_episodes)
@@ -552,6 +575,8 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                 dataset.save_episode(extra_episode_metadata=extra_episode_metadata)
                 recorded_episodes += 1
     finally:
+        if vlac_detector is not None:
+            vlac_detector.close()
         log_say("Stop recording", cfg.play_sounds, blocking=True)
 
         if dataset:
