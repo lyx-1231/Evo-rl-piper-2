@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import deque
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -38,8 +39,12 @@ class VLACInterventionConfig:
     )
     reference_frames: int = 6
     sample_interval_s: float = 1.0
+    decision_mode: str = "window"  # "consecutive" retains the original decision rule.
     negative_score_threshold: float = -5.0
     consecutive_negative: int = 2
+    window_s: float = 4.0
+    window_negative_count: int = 2
+    window_score_threshold: float = -10.0
     alert_cooldown_s: float = 10.0
     max_result_age_s: float = 5.0
     startup_timeout_s: float = 180.0
@@ -49,7 +54,7 @@ class VLACInterventionConfig:
     def __post_init__(self) -> None:
         if self.reference_frames != 0 and self.reference_frames < 2:
             raise ValueError("vlac.reference_frames must be 0 (no reference) or >= 2.")
-        for name in ("sample_interval_s", "max_result_age_s", "startup_timeout_s", "inference_timeout_s"):
+        for name in ("sample_interval_s", "window_s", "max_result_age_s", "startup_timeout_s", "inference_timeout_s"):
             value = getattr(self, name)
             if not math.isfinite(value) or value <= 0:
                 raise ValueError(f"vlac.{name} must be positive and finite.")
@@ -57,6 +62,12 @@ class VLACInterventionConfig:
             raise ValueError("vlac.negative_score_threshold must be in [-100, 0).")
         if self.consecutive_negative < 1:
             raise ValueError("vlac.consecutive_negative must be >= 1.")
+        if self.decision_mode not in {"window", "consecutive"}:
+            raise ValueError("vlac.decision_mode must be 'window' or 'consecutive'.")
+        if self.window_negative_count < 1:
+            raise ValueError("vlac.window_negative_count must be >= 1.")
+        if not math.isfinite(self.window_score_threshold) or self.window_score_threshold >= 0:
+            raise ValueError("vlac.window_score_threshold must be finite and < 0.")
         if not math.isfinite(self.alert_cooldown_s) or self.alert_cooldown_s < 0:
             raise ValueError("vlac.alert_cooldown_s must be finite and >= 0.")
 
@@ -99,6 +110,7 @@ class VLACInterventionDetector:
         self._previous_t = 0.0
         self._sample_id = 0
         self._negative_streak = 0
+        self._score_history: deque[tuple[float, float]] = deque()
         self._last_score_t: float | None = None
         self._last_alert_t = float("-inf")
         self._last_warning_t = float("-inf")
@@ -133,6 +145,9 @@ class VLACInterventionDetector:
             self._thread.start()
             LOGGER.info("VLAC ready: reference_frames=%s, camera=%s (shared observation).",
                         ready["reference_frames"], self.config.camera_key)
+            LOGGER.info("VLAC decision_mode=%s, window_s=%.1f, window_negative_count=%d, window_score_threshold=%.1f",
+                        self.config.decision_mode, self.config.window_s,
+                        self.config.window_negative_count, self.config.window_score_threshold)
         except BaseException as exc:
             self.close()
             if isinstance(exc, Exception):
@@ -163,13 +178,17 @@ class VLACInterventionDetector:
         # tag prevents them from affecting another episode or control mode.
         self._generation += 1
         self._previous = None
-        self._negative_streak = 0
-        self._last_score_t = None
+        self._reset_evidence()
         self._last_alert_t = float("-inf")
         try:
             self._jobs.get_nowait()
         except queue.Empty:
             pass
+
+    def _reset_evidence(self) -> None:
+        self._negative_streak = 0
+        self._score_history.clear()
+        self._last_score_t = None
 
     def begin_episode(self) -> None:
         self._invalidate()
@@ -226,28 +245,45 @@ class VLACInterventionDetector:
                 continue
             age = now - result["timestamp"]
             if age > self.config.max_result_age_s or result["type"] != "score":
-                self._negative_streak = 0
-                self._last_score_t = None
+                self._reset_evidence()
                 self._warn(f"本次评分不可用或已过期 (age={age:.1f}s): {result.get('error', '')}", now)
                 continue
             score = float(result["score"])
             if not math.isfinite(score) or not -100 <= score <= 100:
-                self._negative_streak = 0
-                self._last_score_t = None
+                self._reset_evidence()
                 self._warn("模型返回无效分数，忽略本次判断。", now)
                 continue
             if self._last_score_t is not None and result["timestamp"] - self._last_score_t > self.config.max_result_age_s:
-                self._negative_streak = 0
+                self._reset_evidence()
+            # Count each sampled frame pair once. A repeated/out-of-order reply
+            # must not supply extra evidence for an alert.
+            if self._last_score_t is not None and result["timestamp"] <= self._last_score_t:
+                continue
             self._last_score_t = result["timestamp"]
             self._negative_streak = self._negative_streak + 1 if score <= self.config.negative_score_threshold else 0
+            self._score_history.append((result["timestamp"], score))
+            # Use capture times, not queue delivery times; the window is (t-W, t].
+            while self._score_history and self._score_history[0][0] <= result["timestamp"] - self.config.window_s:
+                self._score_history.popleft()
+            window_scores = [value for _, value in self._score_history]
+            negative_count = sum(value <= self.config.negative_score_threshold for value in window_scores)
+            window_sum = math.fsum(window_scores)
             if self.config.log_scores:
-                LOGGER.info("VLAC score=%+.2f, pair_dt=%.2fs, age=%.2fs, negative_streak=%d",
-                            score, result["timestamp"] - result["pair_start"], age, self._negative_streak)
-            if (self._negative_streak >= self.config.consecutive_negative
-                    and now - self._last_alert_t >= self.config.alert_cooldown_s):
+                LOGGER.info("VLAC score=%+.2f, pair_dt=%.2fs, age=%.2fs, negative_streak=%d, "
+                            "window_negatives=%d/%d, window_sum=%+.2f, mode=%s",
+                            score, result["timestamp"] - result["pair_start"], age, self._negative_streak,
+                            negative_count, len(window_scores), window_sum, self.config.decision_mode)
+            if self.config.decision_mode == "window":
+                needs_help = (negative_count >= self.config.window_negative_count
+                              and window_sum <= self.config.window_score_threshold)
+                reason = (f"最近 {self.config.window_s:g} 秒内 {negative_count} 次负进展，"
+                          f"窗口总分={window_sum:+.2f}，当前 score={score:+.2f}")
+            else:
+                needs_help = self._negative_streak >= self.config.consecutive_negative
+                reason = f"连续 {self._negative_streak} 次判断任务进展倒退 (score={score:+.2f})"
+            if needs_help and now - self._last_alert_t >= self.config.alert_cooldown_s:
                 self._last_alert_t = now
-                LOGGER.warning("需要人工干预：VLAC 连续 %d 次判断任务进展倒退 (score=%+.2f)。",
-                               self._negative_streak, score)
+                LOGGER.warning("需要人工干预：VLAC %s。", reason)
 
     def _warn(self, message: str, now: float) -> None:
         if now - self._last_warning_t >= 10.0:

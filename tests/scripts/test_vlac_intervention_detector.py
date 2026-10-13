@@ -18,7 +18,9 @@ LOGGER = "lerobot.scripts.vlac_intervention_detector"
 
 class DetectorTest(unittest.TestCase):
     def setUp(self):
-        self.detector = VLACInterventionDetector(VLACInterventionConfig(log_scores=False), "task")
+        self.detector = VLACInterventionDetector(
+            VLACInterventionConfig(log_scores=False, decision_mode="consecutive"), "task"
+        )
         self.frame = np.zeros((8, 10, 3), dtype=np.uint8)
         self.detector.begin_episode()
 
@@ -31,7 +33,10 @@ class DetectorTest(unittest.TestCase):
     def test_invalid_configuration(self):
         for kwargs in ({"reference_frames": 1}, {"sample_interval_s": 0},
                        {"negative_score_threshold": 0}, {"negative_score_threshold": float("nan")},
-                       {"consecutive_negative": 0}, {"max_result_age_s": -1}):
+                       {"consecutive_negative": 0}, {"max_result_age_s": -1},
+                       {"decision_mode": "unknown"}, {"window_s": 0}, {"window_s": float("nan")},
+                       {"window_negative_count": 0}, {"window_score_threshold": 0},
+                       {"window_score_threshold": float("-inf")}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 VLACInterventionConfig(**kwargs)
 
@@ -188,11 +193,17 @@ class RecordingLoopTest(unittest.TestCase):
             "--teleop.type=piper_leader", "--teleop.port=FAKE_LEADER",
             "--dataset.repo_id=local/test", "--dataset.single_task=test",
             "--vlac.enable=true", "--vlac.sample_interval_s=0.5", "--vlac.consecutive_negative=3",
+            "--vlac.decision_mode=window", "--vlac.window_s=6", "--vlac.window_negative_count=3",
+            "--vlac.window_score_threshold=-12",
             '--robot.cameras={head: {type: orbbec, serial_number: CP9KB5300030, width: 640, height: 480, fps: 30, color_mode: rgb}}',
         ])
         self.assertTrue(cfg.vlac.enable)
         self.assertEqual(cfg.vlac.sample_interval_s, 0.5)
         self.assertEqual(cfg.vlac.consecutive_negative, 3)
+        self.assertEqual(cfg.vlac.decision_mode, "window")
+        self.assertEqual(cfg.vlac.window_s, 6)
+        self.assertEqual(cfg.vlac.window_negative_count, 3)
+        self.assertEqual(cfg.vlac.window_score_threshold, -12)
         self.assertEqual(cfg.robot.cameras["head"].serial_number, "CP9KB5300030")
 
     def test_only_policy_rollout_is_monitored_and_camera_is_read_once(self):
@@ -229,6 +240,91 @@ class RecordingLoopTest(unittest.TestCase):
         self.assertEqual([c.kwargs["policy_active"] for c in detector.update.call_args_list], [True, False, True])
         self.assertEqual(robot.get_observation.call_count, 3)
         self.assertEqual(robot.send_action.call_count, 3)
+
+
+class WindowDetectorTest(unittest.TestCase):
+    def setUp(self):
+        self.detector = VLACInterventionDetector(VLACInterventionConfig(log_scores=False), "task")
+        self.detector.begin_episode()
+        self.warning_patch = patch(LOGGER + ".LOGGER.warning")
+        self.warning = self.warning_patch.start()
+        self.addCleanup(self.warning_patch.stop)
+
+    def feed(self, score, timestamp, *, now=None, **kwargs):
+        self.detector._results.put({
+            "generation": self.detector._generation, "sample_id": timestamp,
+            "timestamp": timestamp, "pair_start": timestamp - 1,
+            "score": score, "type": "score", **kwargs,
+        })
+        self.detector.poll_results(timestamp if now is None else now)
+
+    def alerts(self):
+        return [call for call in self.warning.call_args_list if "需要人工干预" in call.args[0]]
+
+    def test_zero_between_negatives_does_not_erase_evidence(self):
+        self.feed(-8, 1)
+        self.feed(0, 2)
+        self.assertEqual(len(self.alerts()), 0)
+        self.feed(-8, 3)
+        self.assertEqual(len(self.alerts()), 1)
+        self.assertIn("窗口总分=-16.00", self.alerts()[0].args[1])
+        self.assertEqual(self.detector._negative_streak, 1)
+
+    def test_positive_progress_offsets_negative_evidence(self):
+        for timestamp, score in enumerate([-8, 20, -8, 0], 1):
+            self.feed(score, timestamp)
+        self.assertEqual(len(self.alerts()), 0)
+
+    def test_threshold_equality_and_cooldown_do_not_pause_scoring(self):
+        self.detector.config.alert_cooldown_s = 3
+        for timestamp, score in enumerate([-5, 0, -5, 0, -5, 0], 1):
+            self.feed(score, timestamp)
+        self.assertEqual(len(self.alerts()), 2)  # t=3 and t=6
+        self.assertEqual(self.detector._last_score_t, 6)
+
+    def test_window_is_in_seconds_not_result_count(self):
+        self.feed(-8, 1)
+        self.feed(-8, 5)  # t=1 lies on the expired edge of (1, 5].
+        self.assertEqual(len(self.alerts()), 0)
+        self.feed(-8, 6)
+        self.assertEqual(len(self.alerts()), 1)
+
+    def test_invalid_or_stale_result_clears_history(self):
+        self.feed(-8, 1)
+        self.feed(0, 2, type="invalid", error="bad response")
+        self.feed(-8, 3)
+        self.assertEqual(len(self.alerts()), 0)
+        self.feed(-8, 4, now=10)  # A delayed response cannot become supporting evidence.
+        self.feed(-8, 11)
+        self.assertEqual(len(self.alerts()), 0)
+
+    def test_episode_and_control_changes_clear_history(self):
+        self.feed(-8, 1)
+        old_generation = self.detector._generation
+        self.detector.begin_episode()
+        self.feed(-8, 2, generation=old_generation)
+        self.feed(-8, 3)
+        self.assertEqual(len(self.alerts()), 0)
+        self.detector._active = True
+        self.detector.update({}, policy_active=False)
+        self.assertEqual(len(self.detector._score_history), 0)
+
+    def test_repeated_response_cannot_count_as_second_negative(self):
+        self.feed(-8, 1)
+        self.feed(-8, 1)
+        self.assertEqual(len(self.detector._score_history), 1)
+        self.assertEqual(len(self.alerts()), 0)
+
+    def test_neutral_and_single_negative_sequences_do_not_alert(self):
+        for timestamp, score in enumerate([0, 0, -20, 0, 0, 0, 0], 1):
+            self.feed(score, timestamp)
+        self.assertEqual(len(self.alerts()), 0)
+
+    def test_alternating_negatives_alert_but_historical_negatives_expire(self):
+        for timestamp, score in enumerate([-8, 0, -8, 0, 0, 0, 0, -8], 1):
+            self.feed(score, timestamp)
+        self.assertEqual(len(self.alerts()), 1)
+        self.assertEqual(list(self.detector._score_history), [(5, 0), (6, 0), (7, 0), (8, -8)])
 
 
 if __name__ == "__main__":
