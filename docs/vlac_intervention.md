@@ -1,35 +1,41 @@
 # VLAC 在线人工干预提示
 
-在 `lerobot_human_inloop_record.py` 的原 rollout 命令中追加：
+默认使用 `decision_mode=value`，根据任务描述、成功参考轨迹和第三视角 RGB 图像，
+只根据 value 判断长期无进展。持续高 value 标记“疑似完成”，暂停停滞提示；
+本模块不判断最终结果是否正确。不同任务复用同一套规则，更换任务描述和成功参考即可。
+不需要完整 rollout 视频，不读取机器人电流、关节状态等反馈。
+
+## 使用
+
+保留原来的机器人、遥操作、策略和数据集参数，将原命令中的 VLAC 参数改为：
 
 ```bash
   --vlac.enable=true \
-  --vlac.python_executable=/home/zhiyu/miniconda3/envs/vlac/bin/python \
-  --vlac.vlac_root=/home/zhiyu/project/VLAC \
-  --vlac.model_path=/home/zhiyu/project/VLAC/models/VLAC \
-  --vlac.reference_video=/home/zhiyu/project/Evo-RL/datas/eval_t1/videos/chunk-000/observation.images.head/episode_000004.mp4 \
+  --vlac.python_executable="$HOME/miniconda3/envs/vlac/bin/python" \
+  --vlac.vlac_root="$HOME/project/VLAC" \
+  --vlac.model_path="$HOME/project/VLAC/models/VLAC" \
+  --vlac.reference_video="$HOME/project/Evo-RL/datas/ref1.mp4" \
   --vlac.camera_key=head \
+  --vlac.decision_mode=value \
   --vlac.sample_interval_s=1.0 \
-  --vlac.decision_mode=window \
-  --vlac.negative_score_threshold=-5 \
-  --vlac.window_s=4.0 \
-  --vlac.window_negative_count=2 \
-  --vlac.window_score_threshold=-10 \
-  --vlac.alert_cooldown_s=3
+  --vlac.startup_grace_s=15 \
+  --vlac.stall_window_s=20 \
+  --vlac.stall_confirm_s=5 \
+  --vlac.value_high_threshold=95 \
+  --vlac.value_high_confirm_s=3 \
+  --vlac.alert_cooldown_s=10
 ```
 
-这些路径和窗口判据已设为当前机器的默认值，通常只需追加 `--vlac.enable=true`。
-上例为了更频繁地重复提醒，将冷却时间改为 3 秒；代码默认仍为 10 秒。
-原命令必须配置 `--policy.path=...`、机器人、遥操作设备和 dataset。
-任务描述默认使用 `--dataset.single_task`；参考轨迹的任务是
-`Put the kettle on the green plate.`，可用 `--vlac.task="..."` 单独覆盖检测任务。
-从 Evo-RL 环境运行原采集命令，程序会自动启动 `vlac` 环境的子进程。
-无需在 Evo-RL 环境重新安装 VLAC 或升级它的 Transformers。
-两个仓库均使用当前本地源码，无需再次执行 `pip install -e .`。
+示例使用 Linux 路径，请沿用本机已验证的 Python、仓库、模型和参考视频实际路径。
+任务描述默认取 `dataset.single_task`；可用 `--vlac.task="任务描述"` 覆盖。
+描述应包含实际成功要求，参考必须展示对应的成功结果。监测规则没有物体专用几何阈值。
+原来的 `negative_score_threshold`、`consecutive_negative`、`window_*` 在 value 模式不参与判别，可移除。
+旧 `goal_candidate_value`、`goal_adjustment_s` 已不生效，可移除；
+`goal_success_value`、`goal_confirm_s` 仍可作为新高 value 参数的兼容别名，建议换为示例中的新名称。
+两个项目已做 editable 安装时，无需再次 `pip install -e .`；更新文件后重启采集命令。
+VLAC 仍在独立的 `vlac` Python 环境运行。
 
-## 相机配置
-
-在原 `--robot.cameras` 字典里配置一次这个 `head`；保留策略需要的其他相机：
+第三视角相机继续只配置在原 `robot.cameras` 中，保留策略需要的其他相机：
 
 ```yaml
 head:
@@ -41,109 +47,168 @@ head:
   color_mode: rgb
 ```
 
-若只使用这一台相机，对应 CLI 是：
+录制进程打开相机一次，监测器复用 `robot.get_observation()["head"]` 的已有 RGB 帧。
+VLAC 子进程只接收图像和读取参考文件，不打开设备、不加载 Orbbec SDK。
+不要再启动占用同一设备的独立预览程序。
 
-```bash
---robot.cameras='{head: {type: orbbec, serial_number: "CP9KB5300030", width: 640, height: 480, fps: 30, color_mode: rgb}}'
-```
+## value 如何得到
 
-相机仅由机器人采集进程打开，`record_loop` 将 `robot.get_observation()["head"]`
-已有 RGB 帧交给检测器。VLAC 子进程只接收图像和读取本地参考视频，不加载 Orbbec SDK，
-不创建相机实例。不要同时运行占用该序列号的独立预览/采集程序，也不要在另一个相机键下重复配置该设备。
-现有 RGB-D 采集扩展也可复用其输出的 `head` RGB 图像。
+每次使用 VLAC 原生 `get_score_prompt(task, trajectory_len, think=True)`，输入：
 
-## 在线判据与生命周期
+1. 成功参考视频均匀采样的 6 帧，包含首尾。
+2. 本 episode 首帧。
+3. 固定参考目标图像，作为第一张待比较图。
+4. 当前实时图像，作为第二张待比较图。
 
-模型加载和一次参考帧预热发生在机器人、相机连接之前。模型准备失败会报错结束启动，
-错误详情写入终端显示的 `/tmp/vlac-worker-*.log`，避免误以为检测已开启。
+从完整输出的 `second image progressing: X%` 提取当前 `value=X`，范围 `[0,100]`。
+然后取最近 3 次有效 value 的中位数，作为 `smooth_value`。它是模型估计的任务完成度，
+不是失败概率、精确物理测量或经标定的置信度。每次重新估计，可上升也可下降。
 
-开始 episode 后保存首帧，每隔 1 秒采样一次。一次请求包含 6 张参考轨迹帧，以及
-当前 episode 首帧、上一采样帧、当前帧。只需要已经出现的图像，无需 rollout 的完整视频。
-帧保持 RGB uint8，模型沿用 VLAC 的 448×448 图像预处理。
-推理在独立进程执行；图像编码和进程通信在后台线程中执行。
-主循环只在采样时复制图像、投递队列、消费结果。
-待处理队列最多保留最新一组帧，推理慢时不会积压整段视频。
+这里使用 think 输出中的当前图像完成度，**不等于示例脚本将相对 critic 累积后得到的 `value_list`**。
+固定目标参照使在线判断不必一直累积相邻帧误差，也不需要未来图像。
 
-`score` 是模型输出的原始相对进展分数，不是失败概率，也没有除以帧数或计算累计 value。
-默认 `decision_mode=window`：保留最近 4 秒采样时间范围内的有效分数，
-至少 2 次 `score <= -5` 且窗口内所有分数之和 `<= -10` 时，
-在**运行采集命令的终端**输出：
+不再调用 `get_in_context_done_prompt`，结果和日志中不再生成 `goal=pass/fail`，
+也不将旧 worker 返回的 goal/anomaly 字段作为判据。启动预热仅检查图像可用、推理链路和 value 解析，
+不要求参考图自身 value 达到 95，不检查参考图是否被模型判为完成。
+
+value 的输入仍包含参考轨迹和固定目标图，**取消独立 goal 否决不等于消除全部参考图偏差**。
+默认目标图为参考视频末帧，`goal_image` 可替换该 value 参照图，但不再触发独立终态检查。
+参考视频如混入下一 episode 的画面，应先修剪，例如当前已处理的 `datas/ref1.mp4`。
+参考是否成功、是否与任务匹配仍需人工确认。
+
+## 时间判据
+
+计时使用图像采样时间；推理较慢时只保留最新待处理帧，不补零、不插值。
+每个持续确认还要求至少 `value_confirm_samples=3` 次有效观察。
+
+### 长期无进展
+
+- 开始有效观察后先给 `startup_grace_s=15` 秒宽限。
+- 最近约 `stall_window_s=20` 秒至少有 10 次有效结果。
+- 窗口最早和最近各 2 秒的平滑 value 中位数增量小于 5，且当前平滑 value 相对窗口起点也没有增加 5。
+- 平滑 value 低于高值门限，且这种状态持续 `stall_confirm_s=5` 秒，才提示。
+
+按 1 秒采样、结果齐全计算，持续不动约 24–25 秒后首次提示，实际还受模型延迟影响。
+恢复明显进展会打断停滞确认，单次尖峰由中位数滤波抑制。观察窗从有效观察开始积累，
+不是简单将 15、20、5 秒全部相加。慢任务可将窗口提高到 30–45 秒、确认期提高到 8–10 秒。
+
+### 持续高 value 与恢复观察
+
+- 当前 value 和平滑 value 均至少 `value_high_threshold=95`，持续 `value_high_confirm_s=3` 秒，
+  并有至少 3 次有效观察后，标记 `likely_complete`（疑似完成）。
+- 这时暂停停滞提示，持续更新 value，不自动结束 episode，不宣告结果正确。
+- 高 value 保持期间清除历史停滞证据；回落后重新积累观察窗，给机械臂再次调整的时间。
+- 单次高分不会锁定完成状态，单次低分也不会立即提示人工干预。
+- value 在 80–94 等区间稳定不变时，与其他未达高值门限的状态一样，使用完整停滞窗，
+  不再提前触发“目标核验失败”或“终态不匹配”。
+
+状态包括 `startup_grace`、`running`、`confirming_stall`、`confirming_high_value`、
+`likely_complete`、`unknown`。持续倒退也可能满足长期无进展规则，不提供即时碰撞判断。
+
+提示在**运行 `lerobot-human-inloop-record` 的终端**出现：
 
 ```text
-需要人工干预：VLAC 最近 4 秒内 2 次负进展，窗口总分=-16.00，当前 score=-8.00。
+需要人工干预：长期无明显进展，已观察约 20 秒并持续确认 5 秒 ...
+VLAC：value 持续较高，疑似完成；暂停停滞提示并继续观察，尚未核验最终结果正确性。
 ```
 
-例如 `-8, 0, -8` 在第三个结果触发；`-8, +20, -8` 的总分为 +4，暂不触发。
-窗口总分是规则使用的统计量，并不是实际任务完成百分比、全局 value 或失败概率。
-中间的零分不会清除窗口证据，正分参与相加，历史证据随时间移出窗口。
-窗口严格使用采样时间 `(当前结果采样时间 - window_s, 当前结果采样时间]`，
-不是固定收集四条结果，也不必等满四秒才开始判断。
-推理慢时可能跳过部分采样帧，规则只统计实际返回的有效结果，不插值、不补零。
-两次提醒的间隔由 `alert_cooldown_s` 控制，冷却期间仍然持续评分和更新窗口。
+提示只写日志，人工仍使用现有接管键；不会切换控制权或自动结束 episode。
+`alert_cooldown_s` 仅限制停滞提示重复打印，冷却期间继续推理。
+人工接管、episode 切换、缺失帧、无效/过期结果及过长采样间隔都会清除证据。
+无法解析 value 或明显空白图像会标记 unknown，重新积累观察时间。
+unknown 不是成功，也不自动提示干预；普通遮挡未必能自动识别为 unknown。
 
-若需要恢复原规则，设置 `--vlac.decision_mode=consecutive --vlac.consecutive_negative=2`。
-只有该模式才使用 `consecutive_negative`，零分或高于阈值的分数会清除连续计数。
-这是连续两次有效结果，不是要求分数连续保持两秒。
-人工按原来的接管键（默认 `i`）切换控制权。提示本身只写日志。
-人工接管期间暂停监测；释放接管后重新建立图像对，保留 episode 首帧。
-每个 episode/重录都会重置计数。环境复位期间不提交帧，旧 episode 和旧控制模式的结果会被忽略。
+## 参数
 
-以下情况会清除窗口及连续负进展证据：无效分数、缺失图像、结果超过 `max_result_age_s`（默认 5 秒），
-或有效结果之间的采样时间跨度超过该时长。运行中子进程退出/超时会在采集终端打印
-“VLAC 检测不可用”，保留人工接管流程。结束采集或异常退出时关闭并回收子进程。
-默认 `inference_timeout_s=30`、`startup_timeout_s=180`，均可用 `--vlac.<字段>=...` 覆盖。
+均使用 `--vlac.<字段>=...`。value 分数单位是 0–100 的百分点，时间单位为秒。
 
-## 调整与限制
-
-默认值是可运行的起点，需要用本任务的正常和失败 rollout 调整阈值。
-本次窗口规则解决 `score <= -5` 与 `score=0` 交替导致连续计数清零的漏报，
-并未增加新的全局视觉评分能力。一次负分后长期全零、纯停滞仍不触发默认规则。
-如果需要覆盖这种情况，应另外校准较长时间跨度的图像比较、参考任务进展和完成状态判断。
-
-| 参数 | 默认值 | 含义 |
+| 参数 | 默认 | 含义 |
 | --- | --- | --- |
-| `decision_mode` | `window` | `window` 为滑动时间窗口；`consecutive` 为原连续负分模式 |
-| `window_s` | `4.0` | 窗口长度，按采样时间计算，单位秒 |
-| `window_negative_count` | `2` | 窗口内至少几次分数小于等于 `negative_score_threshold` |
-| `window_score_threshold` | `-10.0` | 窗口内全部分数的和必须小于等于此值，才满足窗口提示条件 |
-| `negative_score_threshold` | `-5.0` | 单次分数计入负进展次数的阈值 |
-| `consecutive_negative` | `2` | 仅 `consecutive` 模式使用 |
+| `enable` | `false` | 开启监测 |
+| `python_executable` / `vlac_root` / `model_path` | 本机路径 | VLAC Python、源码仓库、模型路径 |
+| `model_type` / `device_map` | `internvl2` / `cuda:0` | 模型类型、推理设备 |
+| `camera_key` | `head` | 复用的第三视角观测键 |
+| `task` | `dataset.single_task` | 实际成功条件的自然语言描述 |
+| `reference_video` / `reference_frames` | 已有参考 / `6` | 同任务成功参考、采样帧数；value 模式至少 2 帧 |
+| `goal_image` | 视频末帧 | 可选 value 参照图片，不用于独立 goal 判定 |
+| `decision_mode` | `value` | 新判据；`window`、`consecutive` 保留旧相对负分判据 |
+| `sample_interval_s` | `1` | RGB 采样间隔；实际结果频率还受推理耗时影响 |
+| `value_smoothing_samples` | `3` | 中位数滤波样本数，奇数且至少 3 |
+| `value_min_progress` | `5` | 停滞窗内明显进展的最小 value 增量 |
+| `value_trend_s` | `2` | 停滞窗首尾中位数各自覆盖的时长 |
+| `value_confirm_samples` | `3` | 各持续确认所需最少有效观察次数 |
+| `startup_grace_s` | `15` | 重置后任务提示的最短观察宽限 |
+| `stall_window_s` / `stall_confirm_s` | `20` / `5` | 进展观察窗、停滞持续确认时长 |
+| `stall_min_samples` | `10` | 停滞窗内最少有效样本数 |
+| `value_high_threshold` | `95` | 疑似完成的高 value 门限，不代表正确性 |
+| `value_high_confirm_s` | `3` | 高 value 持续确认时长 |
+| `goal_success_value` / `goal_confirm_s` | 未设置 | 分别为上述两个参数的旧名别名；冲突值会报错 |
+| `goal_candidate_value` / `goal_adjustment_s` | 未设置 | 仅保留旧 CLI 兼容，不生效 |
+| `alert_cooldown_s` | `10` | 每类干预提示的重复间隔；不影响首次提示 |
+| `max_result_age_s` | `5` | 结果允许年龄、连续证据允许的最大采样间隔 |
+| `startup_timeout_s` / `inference_timeout_s` | `180` / `30` | 模型启动、单次 IPC 等待超时 |
+| `log_scores` | `true` | 打印 value、平滑值、状态、结果年龄和模型耗时 |
+| `visual_anomaly_enabled` / `anomaly_confirm_s` | `false` / `2` | 仅保留旧 CLI 兼容；本版不做独立异常推理或告警 |
 
-推荐先保持 `sample_interval_s=1.0`，只验证窗口规则的效果。
-改为 0.5 秒会增大请求频率，也会缩短图像比较间隔，可能产生更多零分，不能保证更灵敏。
-`alert_cooldown_s=3` 可在异常持续时更频繁地提醒；它不影响首次触发。
-`sample_interval_s` 越大，图像对覆盖的动作越长，分数分布也会改变，应一起校准。
-默认窗口规则最早在拿到两次满足条件的评分后触发，仍受采样间隔和推理耗时影响。
-当前规则检测持续倒退；停滞（连续 0 分）不触发，以免将已完成任务或短暂停顿判作失败。
-它也不提供碰撞、关节越限或急停检测。
-参考视频和实时 `head` 应使用相近视角、任务和物体布置。
+建议先保留 1 秒采样、10 秒冷却，通过较长观察窗给调整留出时间。
+增大采样间隔时也需匹配 `stall_min_samples`、窗口和 `max_result_age_s`；
+例如每 3 秒一个结果，20 秒窗口无法收集 10 个结果，停滞条件将不成立。
+若结果持续过期，应检查 GPU、推理耗时和 worker 日志，不能理解为任务正常。
 
-单 GPU 下独立进程仍会与策略争用显存和算力，实际 rollout 延迟需要实测。
-有第二块 GPU 可指定 `--vlac.device_map=cuda:1`。
-每次有效判断默认打印 score、图像对时间跨度、结果年龄、窗口负分次数、窗口总分和模式，
-可用 `--vlac.log_scores=false` 关闭评分日志。
-不要把结果持续过期理解为轨迹正常；检查 worker 日志、GPU 和推理耗时。
+旧模式参数仅供兼容：`negative_score_threshold=-5`、`consecutive_negative=2`、
+`window_s=4`、`window_negative_count=2`、`window_score_threshold=-10`。
+显式指定 `decision_mode=window` 时，最近窗口内负分次数和全部 score 总和须同时达到阈值。
+`consecutive` 模式则要求连续负分。
 
-## 不连接硬件的验证
+## 准确度与验证
+
+当前模块只监测进展与停滞，不验证放置准确性、最终任务成功或碰撞。
+模型高估 value 时可能漏掉失败；低估 value 时可能把已经成功的静止状态判为停滞。
+参考视角、场景应与在线图像相近；value 的泛化能力仍需实际录像验证。
+增加等待时间只能减少偶发误报，无法纠正模型持续误判。
+
+无硬件测试覆盖：短暂调整、恢复进展、长期停滞、高 value 保持及回落、旧 goal/anomaly 字段不干预判据、
+无效/过期结果、接管重置、重复结果、冷却、子进程协议、旧 CLI 兼容及相机每步只读取一次。
+worker 测试确认只有 value 推理，参考 value 不足 95 不会因终态检查阻止启动。运行：
 
 ```bash
-cd /home/zhiyu/project/Evo-RL
-/home/zhiyu/miniconda3/envs/evo-rl/bin/python -m unittest discover \
-  -s tests/scripts -p test_vlac_intervention_detector.py -v
-
-cd /home/zhiyu/project/VLAC
-/home/zhiyu/miniconda3/envs/vlac/bin/python -m unittest discover \
-  -s tests -p test_online_worker.py -v
-
-/home/zhiyu/miniconda3/envs/vlac/bin/python tools/vlac_online_worker.py \
-  --video /home/zhiyu/project/Evo-RL/datas/eval_t1/videos/chunk-000/observation.images.head/episode_000004.mp4 \
-  --reference-video /home/zhiyu/project/Evo-RL/datas/eval_t1/videos/chunk-000/observation.images.head/episode_000004.mp4 \
-  --task "Put the kettle on the green plate." \
-  --max-pairs 3
+conda run -n evo-rl python -m unittest discover -s tests/scripts -p 'test_vlac*.py' -v
 ```
 
-此前在 RTX 5090 D、现有 `evo-rl`/`vlac` 环境验证过模型及传帧链路：参考视频前三个一秒图像对返回 `+6、+4、+15`，
-纯模型推理约 0.15 秒；包含跨环境通信的结果年龄约 0.19–0.20 秒。
-当时使用原连续模式，正向逐秒回放无提示，倒放回放中连续 `-30、-20` 触发提示。
-本次窗口规则使用无硬件评分序列回归测试覆盖交替负分/零分、正分抵消、时间窗口、冷却、过期和模式切换。
-这些验证不代表真实失败检测准确率；未为本次规则修改连接机器人或相机做 rollout。
+VLAC 仓库内运行 adapter 测试或本地文件回放：
+
+```bash
+conda run -n vlac python -m unittest discover -s tests -p test_online_worker.py -v
+conda run -n vlac python tools/vlac_online_worker.py \
+  --video /absolute/path/rollout.mp4 \
+  --reference-video /absolute/path/successful_reference.mp4 \
+  --task "实际任务描述" --decision-mode value
+```
+
+回放工具输出 value，便于检查视觉评分，不连接设备；时间告警逻辑在 Evo-RL 进程中运行。
+此前版本真实模型检查中，成功参考末帧 value=99，而某段失败视频末帧也有 value=95，
+说明高 value 无法排除失败。本版复用 value 推理输入、解析和模型配置，移除了额外 goal 推理，
+但未重新进行真实机器人 rollout，也没有得到新判据的真实误报率或漏报率。
+
+部署到新任务前，用正常含调整、长时间无进展、错误终态等真实录像检查 value 分布、
+误报与漏报，并留出未参与调参的视频验证。单 GPU 仍与策略争用资源；
+有独立 GPU 时可指定 `--vlac.device_map=cuda:1`。
+
+## 后续完成情况模块（设计，未实现）
+
+建议与进展监测独立，继续复用第三视角 RGB 短时序，不再打开相机：
+
+1. 从任务描述生成可观察的成功条件：对象、目标对象/区域、相对关系、动作后状态。
+   使用通用关系如“位于内部、支撑在上、接近中心、打开、释放、稳定”，不固定图像坐标。
+2. 在疑似完成或长期稳定时，检查最近 2–5 秒图像。通过具备任务语义能力的视觉模型判断条件，
+   必要时结合开放词汇检测、分割与跟踪来度量对象间关系；参考可提供多种成功布局的示例。
+3. 输出“满足、明确不满足、证据不足”，附可见依据；遮挡、对象不可见或仅凭 RGB 难以判断深度时返回不确定。
+   不把不确定直接当成任务失败，也不把高 value 当正确性证据。
+4. 对明确不满足的结果留出调整时间并进行多时刻确认；完成核验异步执行，不阻塞 rollout。
+   先记录结果，用人工标签验证后再允许它独立发出干预提示。
+5. 用不同物体位置、光照、机械臂姿态下的成功与“接近成功但错误”录像校准。
+   验证集按 episode/布局划分，避免相邻帧同时用于调参与验证；分别统计误报、漏报、延迟和不确定比例。
+
+通用框架可以复用，任务条件和所需视觉能力仍随任务变化，不能承诺任意任务免标定。
+VLAC 原生 done 接口此前在成功图像上也出现过误判，不应直接重新设为硬门槛；
+应先评测，必要时采用适合任务语义核验的模型或经过标注数据适配的验证器。

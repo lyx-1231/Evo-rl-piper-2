@@ -137,7 +137,7 @@ class ProcessTest(unittest.TestCase):
         (root / "tools/vlac_online_worker.py").write_text(FAKE_WORKER)
         self.config = VLACInterventionConfig(
             python_executable=sys.executable, vlac_root=str(root), reference_frames=0,
-            sample_interval_s=0.001, log_scores=False,
+            sample_interval_s=0.001, log_scores=False, decision_mode="consecutive",
         )
         self.detector = VLACInterventionDetector(self.config, "task")
         self.addCleanup(self.temp.cleanup)
@@ -244,7 +244,7 @@ class RecordingLoopTest(unittest.TestCase):
 
 class WindowDetectorTest(unittest.TestCase):
     def setUp(self):
-        self.detector = VLACInterventionDetector(VLACInterventionConfig(log_scores=False), "task")
+        self.detector = VLACInterventionDetector(VLACInterventionConfig(log_scores=False, decision_mode="window"), "task")
         self.detector.begin_episode()
         self.warning_patch = patch(LOGGER + ".LOGGER.warning")
         self.warning = self.warning_patch.start()

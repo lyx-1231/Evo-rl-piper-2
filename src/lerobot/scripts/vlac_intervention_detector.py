@@ -20,6 +20,8 @@ from typing import Any
 
 import numpy as np
 
+from lerobot.scripts.vlac_value_monitor import ValueMonitor
+
 LOGGER = logging.getLogger(__name__)
 
 
@@ -39,7 +41,24 @@ class VLACInterventionConfig:
     )
     reference_frames: int = 6
     sample_interval_s: float = 1.0
-    decision_mode: str = "window"  # "consecutive" retains the original decision rule.
+    decision_mode: str = "value"
+    goal_image: str | None = None
+    value_smoothing_samples: int = 3
+    value_min_progress: float = 5.0
+    value_trend_s: float = 2.0
+    value_confirm_samples: int = 3
+    startup_grace_s: float = 15.0
+    stall_window_s: float = 20.0
+    stall_confirm_s: float = 5.0
+    stall_min_samples: int = 10
+    value_high_threshold: float = 95.0
+    value_high_confirm_s: float = 3.0
+    goal_candidate_value: float | None = None
+    goal_success_value: float | None = None
+    goal_adjustment_s: float | None = None
+    goal_confirm_s: float | None = None
+    visual_anomaly_enabled: bool = False
+    anomaly_confirm_s: float = 2.0
     negative_score_threshold: float = -5.0
     consecutive_negative: int = 2
     window_s: float = 4.0
@@ -52,6 +71,15 @@ class VLACInterventionConfig:
     log_scores: bool = True
 
     def __post_init__(self) -> None:
+        for legacy, current, default in (
+            ("goal_success_value", "value_high_threshold", 95.0),
+            ("goal_confirm_s", "value_high_confirm_s", 3.0),
+        ):
+            legacy_value = getattr(self, legacy)
+            if legacy_value is not None:
+                if getattr(self, current) != default and getattr(self, current) != legacy_value:
+                    raise ValueError(f"Conflicting vlac.{legacy} and vlac.{current}; use {current} only.")
+                setattr(self, current, legacy_value)
         if self.reference_frames != 0 and self.reference_frames < 2:
             raise ValueError("vlac.reference_frames must be 0 (no reference) or >= 2.")
         for name in ("sample_interval_s", "window_s", "max_result_age_s", "startup_timeout_s", "inference_timeout_s"):
@@ -62,8 +90,22 @@ class VLACInterventionConfig:
             raise ValueError("vlac.negative_score_threshold must be in [-100, 0).")
         if self.consecutive_negative < 1:
             raise ValueError("vlac.consecutive_negative must be >= 1.")
-        if self.decision_mode not in {"window", "consecutive"}:
-            raise ValueError("vlac.decision_mode must be 'window' or 'consecutive'.")
+        if self.decision_mode not in {"value", "window", "consecutive"}:
+            raise ValueError("vlac.decision_mode must be 'value', 'window' or 'consecutive'.")
+        if self.decision_mode == "value" and self.reference_frames < 2:
+            raise ValueError("Value monitoring requires reference_frames >= 2.")
+        for name in ("value_min_progress", "value_trend_s", "startup_grace_s", "stall_window_s",
+                     "stall_confirm_s", "value_high_confirm_s"):
+            if not math.isfinite(getattr(self, name)) or getattr(self, name) <= 0:
+                raise ValueError(f"vlac.{name} must be positive and finite.")
+        if not 0 < self.value_high_threshold <= 100:
+            raise ValueError("vlac.value_high_threshold must be in (0, 100].")
+        if self.value_smoothing_samples < 3 or self.value_smoothing_samples % 2 != 1:
+            raise ValueError("value_smoothing_samples must be an odd integer >= 3.")
+        if self.value_confirm_samples < 2 or self.stall_min_samples < 3:
+            raise ValueError("Require value_confirm_samples >= 2 and stall_min_samples >= 3.")
+        if self.stall_window_s <= max(2 * self.value_trend_s, self.sample_interval_s):
+            raise ValueError("stall_window_s must exceed twice value_trend_s and sample_interval_s.")
         if self.window_negative_count < 1:
             raise ValueError("vlac.window_negative_count must be >= 1.")
         if not math.isfinite(self.window_score_threshold) or self.window_score_threshold >= 0:
@@ -114,6 +156,9 @@ class VLACInterventionDetector:
         self._last_score_t: float | None = None
         self._last_alert_t = float("-inf")
         self._last_warning_t = float("-inf")
+        self._value_monitor = ValueMonitor(config)
+        self._alert_times: dict[str, float] = {}
+        self._value_state = None
 
     def start(self) -> None:
         if self._process is not None:
@@ -141,13 +186,24 @@ class VLACInterventionDetector:
             ready = self._receive(self.config.startup_timeout_s)
             if ready.get("type") != "ready":
                 raise RuntimeError(ready.get("error", f"Unexpected worker response: {ready}"))
+            if self.config.decision_mode == "value" and (
+                ready.get("protocol_version") != 3 or ready.get("decision_mode") != "value"
+            ):
+                raise RuntimeError("Update VLAC tools/vlac_online_worker.py: value-only protocol v3 is required")
             self._thread = threading.Thread(target=self._run, name="vlac-ipc", daemon=True)
             self._thread.start()
             LOGGER.info("VLAC ready: reference_frames=%s, camera=%s (shared observation).",
                         ready["reference_frames"], self.config.camera_key)
-            LOGGER.info("VLAC decision_mode=%s, window_s=%.1f, window_negative_count=%d, window_score_threshold=%.1f",
-                        self.config.decision_mode, self.config.window_s,
-                        self.config.window_negative_count, self.config.window_score_threshold)
+            if self.config.decision_mode == "value":
+                LOGGER.info("VLAC value-only mode: startup_grace=%.1fs, stall_window=%.1fs, stall_confirm=%.1fs, high_value=%.1f, high_confirm=%.1fs",
+                            self.config.startup_grace_s, self.config.stall_window_s,
+                            self.config.stall_confirm_s, self.config.value_high_threshold,
+                            self.config.value_high_confirm_s)
+                if (self.config.goal_candidate_value is not None or self.config.goal_adjustment_s is not None
+                        or self.config.visual_anomaly_enabled):
+                    LOGGER.warning("VLAC value 模式仅监测进展与停滞；忽略旧 goal_candidate_value、goal_adjustment_s 和视觉异常开关。")
+            else:
+                LOGGER.info("VLAC legacy decision_mode=%s; value checks are disabled", self.config.decision_mode)
         except BaseException as exc:
             self.close()
             if isinstance(exc, Exception):
@@ -180,6 +236,7 @@ class VLACInterventionDetector:
         self._previous = None
         self._reset_evidence()
         self._last_alert_t = float("-inf")
+        self._alert_times.clear()
         try:
             self._jobs.get_nowait()
         except queue.Empty:
@@ -189,6 +246,8 @@ class VLACInterventionDetector:
         self._negative_streak = 0
         self._score_history.clear()
         self._last_score_t = None
+        self._value_monitor.reset()
+        self._value_state = None
 
     def begin_episode(self) -> None:
         self._invalidate()
@@ -244,6 +303,9 @@ class VLACInterventionDetector:
             if result["generation"] != self._generation:
                 continue
             age = now - result["timestamp"]
+            if self.config.decision_mode == "value":
+                self._poll_value(result, now, age)
+                continue
             if age > self.config.max_result_age_s or result["type"] != "score":
                 self._reset_evidence()
                 self._warn(f"本次评分不可用或已过期 (age={age:.1f}s): {result.get('error', '')}", now)
@@ -284,6 +346,28 @@ class VLACInterventionDetector:
             if needs_help and now - self._last_alert_t >= self.config.alert_cooldown_s:
                 self._last_alert_t = now
                 LOGGER.warning("需要人工干预：VLAC %s。", reason)
+
+    def _poll_value(self, result: dict, now: float, age: float) -> None:
+        if age < 0 or age > self.config.max_result_age_s or result["type"] != "value":
+            self._reset_evidence()
+            self._warn(f"完成度结果无效或过期 (age={age:.1f}s)，重新积累观察证据。", now)
+            return
+        decision = self._value_monitor.update(result)
+        if decision.state == "ignored":
+            return
+        if decision.state == "unknown":
+            self._warn("VLAC 无法解析 value，清除证据并重新观察。", now)
+        if self.config.log_scores:
+            LOGGER.info("VLAC value=%s, smooth_value=%s, state=%s, age=%.2fs, infer=%.2fs",
+                        result.get("value"), decision.value, decision.state,
+                        age, result.get("inference_s", 0.0))
+        if decision.state == "likely_complete" and self._value_state != "likely_complete":
+            LOGGER.info("VLAC：value 持续较高，疑似完成；暂停停滞提示并继续观察，尚未核验最终结果正确性。")
+        self._value_state = decision.state
+        for kind, reason in decision.reasons:
+            if now - self._alert_times.get(kind, float("-inf")) >= self.config.alert_cooldown_s:
+                self._alert_times[kind] = now
+                LOGGER.warning("需要人工干预：%s。", reason)
 
     def _warn(self, message: str, now: float) -> None:
         if now - self._last_warning_t >= 10.0:
@@ -340,7 +424,8 @@ class VLACInterventionDetector:
                 result = self._receive(self.config.inference_timeout_s)
                 if result.get("type") == "error":
                     raise RuntimeError(result["error"])
-                if result.get("type") not in {"score", "invalid"} or any(
+                expected = "value" if self.config.decision_mode == "value" else "score"
+                if result.get("type") not in {expected, "invalid"} or any(
                     result.get(key) != job[key] for key in ("generation", "sample_id", "timestamp", "pair_start")
                 ):
                     raise ValueError("Mismatched VLAC response")
