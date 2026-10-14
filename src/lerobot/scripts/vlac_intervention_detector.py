@@ -14,12 +14,13 @@ import tempfile
 import threading
 import time
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from lerobot.scripts.placement_verifier import PlacementConfig, PlacementVerifier
 from lerobot.scripts.vlac_value_monitor import ValueMonitor
 
 LOGGER = logging.getLogger(__name__)
@@ -27,6 +28,7 @@ LOGGER = logging.getLogger(__name__)
 
 @dataclass
 class VLACInterventionConfig:
+    placement: PlacementConfig = field(default_factory=PlacementConfig)
     enable: bool = False
     python_executable: str = "/home/zhiyu/miniconda3/envs/vlac/bin/python"
     vlac_root: str = "/home/zhiyu/project/VLAC"
@@ -71,6 +73,8 @@ class VLACInterventionConfig:
     log_scores: bool = True
 
     def __post_init__(self) -> None:
+        if self.placement.enable and (not self.enable or self.decision_mode != "value"):
+            raise ValueError("Placement verification requires vlac.enable=true and decision_mode=value")
         for legacy, current, default in (
             ("goal_success_value", "value_high_threshold", 95.0),
             ("goal_confirm_s", "value_high_confirm_s", 3.0),
@@ -160,6 +164,8 @@ class VLACInterventionDetector:
         self._alert_times: dict[str, float] = {}
         self._value_state = None
 
+        self._placement = PlacementVerifier(config.placement, config.vlac_root) if config.placement.enable else None
+
     def start(self) -> None:
         if self._process is not None:
             raise RuntimeError("VLAC monitor has already started")
@@ -190,6 +196,8 @@ class VLACInterventionDetector:
                 ready.get("protocol_version") != 3 or ready.get("decision_mode") != "value"
             ):
                 raise RuntimeError("Update VLAC tools/vlac_online_worker.py: value-only protocol v3 is required")
+            if self._placement is not None:
+                self._placement.start()
             self._thread = threading.Thread(target=self._run, name="vlac-ipc", daemon=True)
             self._thread.start()
             LOGGER.info("VLAC ready: reference_frames=%s, camera=%s (shared observation).",
@@ -212,6 +220,8 @@ class VLACInterventionDetector:
 
     def close(self) -> None:
         self._stop.set()
+        if self._placement is not None:
+            self._placement.close()
         process = self._process
         if process is not None:
             if process.poll() is None:
@@ -229,10 +239,12 @@ class VLACInterventionDetector:
         if self._log is not None:
             self._log.close()
 
-    def _invalidate(self) -> None:
+    def _invalidate(self, preserve_placement_target: bool = True) -> None:
         # In-flight jobs cannot be cancelled inside GPU inference. A generation
         # tag prevents them from affecting another episode or control mode.
         self._generation += 1
+        if self._placement is not None:
+            self._placement.reset(self._generation, preserve_target=preserve_placement_target)
         self._previous = None
         self._reset_evidence()
         self._last_alert_t = float("-inf")
@@ -250,12 +262,12 @@ class VLACInterventionDetector:
         self._value_state = None
 
     def begin_episode(self) -> None:
-        self._invalidate()
+        self._invalidate(preserve_placement_target=False)
         self._first = None
         self._active = False
 
     def end_episode(self) -> None:
-        self._invalidate()
+        self._invalidate(preserve_placement_target=False)
         self._active = False
 
     def update(self, observation: dict, *, policy_active: bool) -> None:
@@ -263,11 +275,12 @@ class VLACInterventionDetector:
             if not self._failure_reported:
                 LOGGER.error("VLAC 检测不可用：%s；详见 %s", self._failure, self.log_path)
                 self._failure_reported = True
-            return
+            if self._placement is None:
+                return
         if policy_active != self._active:
             self._invalidate()
             self._active = policy_active
-        if not policy_active:
+        if not policy_active and self._placement is None:
             return
         now = time.monotonic()
         frame = observation.get(self.config.camera_key)
@@ -275,8 +288,11 @@ class VLACInterventionDetector:
             self._invalidate()
             self._warn("缺少有效的 RGB uint8 相机帧，暂停本次判断。", now)
             return
-        self.submit(frame, now)
-        self.poll_results(now)
+        if policy_active and self._failure is None:
+            self.submit(frame, now)
+            self.poll_results(now)
+        if self._placement is not None:
+            self._placement.update(frame, now)
 
     def submit(self, frame: np.ndarray, now: float) -> None:
         if self._previous is not None and now - self._previous_t < self.config.sample_interval_s:
@@ -363,6 +379,8 @@ class VLACInterventionDetector:
                         age, result.get("inference_s", 0.0))
         if decision.state == "likely_complete" and self._value_state != "likely_complete":
             LOGGER.info("VLAC：value 持续较高，疑似完成；暂停停滞提示并继续观察，尚未核验最终结果正确性。")
+        if decision.state == "likely_complete" and self._placement is not None:
+            self._placement.trigger(now)
         self._value_state = decision.state
         for kind, reason in decision.reasons:
             if now - self._alert_times.get(kind, float("-inf")) >= self.config.alert_cooldown_s:
