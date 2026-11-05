@@ -935,3 +935,37 @@ LICENSE
 # ⭐ Star History
 
 项目提供 GitHub Star History 图表。
+
+
+
+
+
+
+数据情况：
+
+datas/demo_100  “Put the kettle on the green plate.” 初始示教数据100条，有深度和eef pose
+
+datas/demo_100_nodepth_noeef “Put the kettle on the green plate.” 初始示教数据100条，无深度 无eef pose
+
+datas/eval_t1_v3.0 “Put the kettle on the green plate.” 第一轮rollout数据50条
+
+datas/round1_datas 合并datas/demo_100_nodepth_noeef和datas/eval_t1_v3.0 150条数据
+
+datas/init_100 "Pour the water from the kettle into the cup, then place the cup on the saucer." 初始示教数据100条，无深度 无eef pose
+
+datas/init_100_right_未vf.zip 初始数据，没有经过value infer标注
+
+datas/init_100_vf0.zip  初始数据，经过第0轮value infer标注
+
+
+模型情况：
+
+outputs/train/demo_100_train_1  用demo_100数据，微调pi0.5
+
+outputs/train/round1_policy_retrain_frompi 用round1_datas数据，第一轮recap训练（value train多训练一万步？），从pi0.5开始训练
+outputs/train/round1_policy_train_frompi  用round1_datas数据，第一轮recap训练，从pi0.5开始训练
+
+outputs/train/round1_policy_train_from22500 用round1_datas数据，第一轮recap训练，从train/demo_100_train_1的22500步继续训练
+
+outputs/train/init_100_policy_train_round0  用init_100数据，微调pi0.5
+
