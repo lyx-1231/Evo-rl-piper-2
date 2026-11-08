@@ -144,7 +144,11 @@ class ValueDetectorTest(unittest.TestCase):
 
     def feed(self, timestamp, **kwargs):
         result = {"generation": self.detector._generation, "timestamp": timestamp,
-                  "type": "value", "value": 30, "goal": "fail", **kwargs}
+                  "type": "value", "value": 30, "goal": "fail",
+                  "completion_stage": 2, "stage1_latched": True,
+                  "stage1_events": {"left_initial_position": True,
+                                    "near_and_tilted_over_cup": True,
+                                    "returned_to_table": True}, **kwargs}
         self.detector._results.put(result)
         self.detector.poll_results(timestamp)
 
@@ -167,10 +171,108 @@ class ValueDetectorTest(unittest.TestCase):
             for timestamp in range(30):
                 self.feed(timestamp, value=99, goal="fail")
         output = "\n".join(logs.output)
-        self.assertIn("疑似完成", output)
-        self.assertIn("尚未核验最终结果正确性", output)
+        self.assertIn("任务已完成", output)
+        self.assertIn("task_completed=True", output)
         self.assertNotIn("需要人工干预", output)
         self.assertNotIn("goal=", output)
+
+    def test_staged_completion_requires_latched_stage1(self):
+        self.detector.config.staged_completion_enabled = True
+        self.detector._stage1_latched = False
+        for timestamp in range(1, 7):
+            self.feed(
+                timestamp,
+                value=99,
+                completion_stage=1,
+                stage1_latched=False,
+            )
+        self.assertFalse(self.detector._task_completed)
+
+        for timestamp in range(7, 13):
+            self.feed(
+                timestamp,
+                value=99,
+                completion_stage=2,
+                stage1_latched=False,
+            )
+        self.assertFalse(self.detector._task_completed)
+
+        for timestamp in range(13, 20):
+            self.feed(
+                timestamp,
+                value=99,
+                completion_stage=2,
+                stage1_latched=True,
+            )
+        self.assertTrue(self.detector._task_completed)
+
+    def test_stage1_timeout_skip_and_stage2_timeout_alerts(self):
+        self.detector.config.log_scores = False
+        self.detector.config.staged_completion_enabled = True
+        self.detector.config.stage1_step_timeout_s = 20
+        self.detector.config.stage2_timeout_s = 20
+        self.detector._stage1_latched = False
+        with self.assertLogs(LOGGER, logging.WARNING) as logs:
+            for timestamp in range(1, 5):
+                self.feed(
+                    timestamp,
+                    value=30,
+                    completion_stage=1,
+                    stage1_latched=False,
+                    stage1_step=1,
+                    stage1_events={},
+                    final_probe_value=99,
+                )
+            self.detector._alert_times.clear()
+            for timestamp in range(5, 23):
+                self.feed(
+                    timestamp,
+                    value=30,
+                    completion_stage=1,
+                    stage1_latched=False,
+                    stage1_step=1,
+                    stage1_events={},
+                    final_probe_value=None,
+                )
+            self.detector._alert_times.clear()
+            for timestamp in range(23, 45):
+                self.feed(
+                    timestamp,
+                    value=30,
+                    completion_stage=2,
+                    stage1_latched=True,
+                )
+        output = "\n".join(logs.output)
+        self.assertIn("疑似跳过倒水阶段", output)
+        self.assertIn("Stage 1 倒水过程持续未完成", output)
+        self.assertIn("Stage 2 持续未完成", output)
+
+    def test_stage1_timeout_rejects_late_latch(self):
+        self.detector.config.staged_completion_enabled = True
+        self.detector.config.stage1_timeout_s = 20
+        self.detector._stage1_latched = False
+        self.feed(1, value=30, completion_stage=1, stage1_latched=False)
+        with self.assertLogs(LOGGER, logging.WARNING):
+            self.feed(21, value=30, completion_stage=1, stage1_latched=False)
+        self.assertTrue(self.detector._stage1_timed_out)
+        for timestamp in range(22, 28):
+            self.feed(timestamp, value=99, completion_stage=2, stage1_latched=True)
+        self.assertFalse(self.detector._task_completed)
+
+    def test_stage2_uses_sliding_completion_window(self):
+        self.detector.config.staged_completion_enabled = True
+        self.detector.config.stage2_completion_window_samples = 3
+        self.detector.config.stage2_completion_samples = 2
+        self.detector.config.stage2_completion_threshold = 85
+        self.detector._stage1_latched = True
+        for timestamp, value in ((1, 90), (2, 20), (3, 90)):
+            self.feed(
+                timestamp,
+                value=value,
+                completion_stage=2,
+                stage1_latched=True,
+            )
+        self.assertTrue(self.detector._task_completed)
 
     def test_episode_manual_control_and_expiration_clear_value_evidence(self):
         for timestamp in range(24):
@@ -198,6 +300,25 @@ class ValueDetectorTest(unittest.TestCase):
             "--teleop.port=FAKE", "--dataset.repo_id=local/test", "--dataset.single_task=generic task",
             "--vlac.enable=true", "--vlac.decision_mode=value", "--vlac.stall_window_s=30",
             "--vlac.value_high_threshold=93", "--vlac.value_high_confirm_s=4",
+            "--vlac.reference_mode=images",
+            "--vlac.reference_image_dir=/tmp/single_refs",
+            "--vlac.stage1_reference_dir=/tmp/stage1_refs",
+            "--vlac.stage2_reference_dir=/tmp/stage2_refs",
+            "--vlac.stage1_goal_image=/tmp/stage1_goal.png",
+            "--vlac.stage2_goal_image=/tmp/stage2_goal.png",
+            "--vlac.stage1_left_goal_image=/tmp/stage1_left.png",
+            "--vlac.stage1_pour_goal_image=/tmp/stage1_pour.png",
+            "--vlac.stage1_return_goal_image=/tmp/stage1_return.png",
+            "--vlac.staged_completion_enabled=true",
+            "--vlac.stage1_leave_threshold=18",
+            "--vlac.stage1_pour_threshold=40",
+            "--vlac.stage1_return_threshold=82",
+            "--vlac.stage1_event_span_timeout_s=14",
+            "--vlac.stage1_timeout_s=16",
+            "--vlac.stage1_partial_timeout_s=8",
+            "--vlac.stage1_step_timeout_s=15",
+            "--vlac.stage2_timeout_s=18",
+            "--vlac.stage2_completion_samples=4",
             "--vlac.goal_adjustment_s=20", "--vlac.goal_image=/tmp/goal.png",
         ])
         self.assertEqual(cfg.vlac.decision_mode, "value")
@@ -206,13 +327,46 @@ class ValueDetectorTest(unittest.TestCase):
         self.assertEqual(cfg.vlac.goal_image, "/tmp/goal.png")
         self.assertEqual(cfg.vlac.value_high_threshold, 93)
         self.assertEqual(cfg.vlac.value_high_confirm_s, 4)
+        self.assertEqual(cfg.vlac.reference_mode, "images")
+        self.assertEqual(cfg.vlac.reference_image_dir, "/tmp/single_refs")
+        self.assertEqual(cfg.vlac.stage1_reference_dir, "/tmp/stage1_refs")
+        self.assertEqual(cfg.vlac.stage2_reference_dir, "/tmp/stage2_refs")
+        self.assertEqual(cfg.vlac.stage1_goal_image, "/tmp/stage1_goal.png")
+        self.assertEqual(cfg.vlac.stage2_goal_image, "/tmp/stage2_goal.png")
+        self.assertEqual(cfg.vlac.stage1_left_goal_image, "/tmp/stage1_left.png")
+        self.assertEqual(cfg.vlac.stage1_pour_goal_image, "/tmp/stage1_pour.png")
+        self.assertEqual(cfg.vlac.stage1_return_goal_image, "/tmp/stage1_return.png")
+        self.assertTrue(cfg.vlac.staged_completion_enabled)
+        self.assertEqual(cfg.vlac.stage1_leave_threshold, 18)
+        self.assertEqual(cfg.vlac.stage1_pour_threshold, 40)
+        self.assertEqual(cfg.vlac.stage1_return_threshold, 82)
+        self.assertEqual(cfg.vlac.stage1_event_span_timeout_s, 14)
+        self.assertEqual(cfg.vlac.stage1_timeout_s, 16)
+        self.assertEqual(cfg.vlac.stage1_partial_timeout_s, 8)
+        self.assertEqual(cfg.vlac.stage1_step_timeout_s, 15)
+        self.assertEqual(cfg.vlac.stage2_timeout_s, 18)
+        self.assertEqual(cfg.vlac.stage2_completion_samples, 4)
         legacy = VLACInterventionConfig(goal_success_value=92, goal_confirm_s=5)
         self.assertEqual(legacy.value_high_threshold, 92)
         self.assertEqual(legacy.value_high_confirm_s, 5)
         for kwargs in ({"reference_frames": 0}, {"value_smoothing_samples": 2},
                        {"value_high_threshold": 101}, {"goal_success_value": float("nan")},
-                       {"value_high_confirm_s": 0}, {"goal_success_value": 92, "value_high_threshold": 93},
+                       {"value_high_confirm_s": -1}, {"goal_success_value": 92, "value_high_threshold": 93},
                        {"stall_window_s": 4}, {"startup_grace_s": 0}, {"value_confirm_samples": 1}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                VLACInterventionConfig(**kwargs)
+        for kwargs in (
+            {"stage1_leave_threshold": 50, "stage1_pour_threshold": 40},
+            {"stage1_reference_end_fraction": 0},
+            {"stage1_confirm_samples": 0},
+            {"reference_mode": "invalid"},
+            {"reference_mode": "images"},
+            {
+                "reference_mode": "images",
+                "staged_completion_enabled": True,
+                "stage1_reference_dir": "/tmp/stage1",
+            },
+        ):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 VLACInterventionConfig(**kwargs)
 
