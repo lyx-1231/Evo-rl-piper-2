@@ -427,7 +427,36 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
         collector_policy_id_human = cfg.collector_policy_id_human
 
         vlac_config = getattr(cfg, "vlac", None)
-        if vlac_config is not None and vlac_config.enable:
+        robometer_config = getattr(cfg, "robometer", None)
+        if (
+            vlac_config is not None
+            and vlac_config.enable
+            and robometer_config is not None
+            and robometer_config.enable
+        ):
+            raise ValueError("Enable only one rollout monitor: vlac or robometer.")
+        if robometer_config is not None and robometer_config.enable:
+            from lerobot.scripts.robometer_intervention_detector import (
+                RobometerInterventionDetector,
+            )
+
+            if policy is None:
+                raise ValueError("robometer.enable=true requires a policy for rollout monitoring.")
+            if robometer_config.camera_key not in robot.observation_features:
+                raise ValueError(
+                    f"Robometer camera {robometer_config.camera_key!r} is missing "
+                    "from robot observations."
+                )
+            camera = getattr(robot, "cameras", {}).get(robometer_config.camera_key)
+            color_mode = getattr(getattr(camera, "config", None), "color_mode", "rgb")
+            if getattr(color_mode, "value", color_mode) != "rgb":
+                raise ValueError("Robometer requires the head camera to use color_mode=rgb.")
+            vlac_detector = RobometerInterventionDetector(
+                robometer_config,
+                task=cfg.dataset.single_task,
+            )
+            vlac_detector.start()
+        elif vlac_config is not None and vlac_config.enable:
             from lerobot.scripts.vlac_intervention_detector import VLACInterventionDetector
 
             if policy is None:

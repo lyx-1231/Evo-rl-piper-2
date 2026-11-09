@@ -33,6 +33,7 @@ from lerobot.configs import parser
 from lerobot.scripts.human_inloop_depth import DepthRecordConfig, record_with_depth
 from lerobot.scripts.human_inloop_eef import EefRecordConfig, record_with_eef
 from lerobot.scripts.lerobot_record import RecordConfig, record
+from lerobot.scripts.robometer_intervention_detector import RobometerInterventionConfig
 from lerobot.scripts.vlac_intervention_detector import VLACInterventionConfig
 from lerobot.utils.constants import HF_LEROBOT_HOME
 from lerobot.utils.import_utils import register_third_party_plugins
@@ -48,6 +49,7 @@ class HumanInloopRecordConfig(RecordConfig):
     depth: DepthRecordConfig = field(default_factory=DepthRecordConfig)
     eef: EefRecordConfig = field(default_factory=EefRecordConfig)
     vlac: VLACInterventionConfig = field(default_factory=VLACInterventionConfig)
+    robometer: RobometerInterventionConfig = field(default_factory=RobometerInterventionConfig)
 
 
 def _default_failure_reset_pose_path(cfg: RecordConfig) -> Path:
