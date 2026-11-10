@@ -244,8 +244,8 @@ class ValueDetectorTest(unittest.TestCase):
                 )
         output = "\n".join(logs.output)
         self.assertIn("疑似跳过倒水阶段", output)
-        self.assertIn("Stage 1 倒水过程持续未完成", output)
-        self.assertIn("Stage 2 持续未完成", output)
+        self.assertIn("Stage 1 超过阶段时限仍未完成", output)
+        self.assertNotIn("Stage 2 超过阶段时限", output)
 
     def test_stage1_timeout_rejects_late_latch(self):
         self.detector.config.staged_completion_enabled = True
@@ -259,20 +259,88 @@ class ValueDetectorTest(unittest.TestCase):
             self.feed(timestamp, value=99, completion_stage=2, stage1_latched=True)
         self.assertFalse(self.detector._task_completed)
 
-    def test_stage2_uses_sliding_completion_window(self):
+    def test_stage2_requires_consecutive_confirmed_values(self):
         self.detector.config.staged_completion_enabled = True
         self.detector.config.stage2_completion_window_samples = 3
         self.detector.config.stage2_completion_samples = 2
         self.detector.config.stage2_completion_threshold = 85
         self.detector._stage1_latched = True
-        for timestamp, value in ((1, 90), (2, 20), (3, 90)):
+        self.detector._completion_stage = 2
+        self.detector._stage2_started_at = 1.0
+        for timestamp, value in ((1, 90), (2, 20)):
             self.feed(
                 timestamp,
                 value=value,
                 completion_stage=2,
                 stage1_latched=True,
             )
+        self.assertFalse(self.detector._task_completed)
+        self.feed(3, value=90, completion_stage=2, stage1_latched=True)
+        self.assertFalse(self.detector._task_completed)
+        self.feed(4, value=90, completion_stage=2, stage1_latched=True)
         self.assertTrue(self.detector._task_completed)
+
+    def test_completed_staged_task_does_not_stall_on_static_scene(self):
+        self.detector.config.staged_completion_enabled = True
+        self.detector.config.stage2_completion_threshold = 60
+        self.detector.config.stage2_completion_samples = 2
+        self.detector._stage1_latched = True
+        self.detector._completion_stage = 2
+        self.detector._stage2_started_at = 1.0
+        with patch(LOGGER + ".LOGGER.warning") as warning:
+            for timestamp in range(1, 31):
+                self.feed(
+                    timestamp,
+                    value=99,
+                    completion_stage=2,
+                    stage1_latched=True,
+                )
+        self.assertTrue(self.detector._task_completed)
+        warning.assert_not_called()
+
+    def test_staged_mode_reports_stall_and_regression(self):
+        self.detector.config.staged_completion_enabled = True
+        self.detector.config.startup_grace_s = 1
+        self.detector.config.stall_window_s = 5
+        self.detector.config.stall_confirm_s = 1
+        self.detector.config.stall_min_samples = 3
+        self.detector.config.value_trend_s = 1
+        with self.assertLogs(LOGGER, logging.WARNING) as logs:
+            for timestamp in range(1, 9):
+                self.feed(
+                    timestamp,
+                    value=30,
+                    stage1_value=30,
+                    completion_stage=1,
+                    stage1_latched=False,
+                    stage1_events={},
+                    final_probe_value=None,
+                )
+        self.assertIn("长期无明显进展", "\n".join(logs.output))
+
+        self.detector.begin_episode()
+        self.detector.config.stall_window_s = 100
+        self.detector.config.stall_min_samples = 100
+        with self.assertLogs(LOGGER, logging.WARNING) as logs:
+            for timestamp, value in (
+                (1, 70),
+                (2, 70),
+                (3, 70),
+                (4, 70),
+                (5, 20),
+                (6, 20),
+                (7, 20),
+            ):
+                self.feed(
+                    timestamp,
+                    value=value,
+                    stage1_value=value,
+                    completion_stage=1,
+                    stage1_latched=False,
+                    stage1_events={},
+                    final_probe_value=None,
+                )
+        self.assertIn("进展明显回退", "\n".join(logs.output))
 
     def test_episode_manual_control_and_expiration_clear_value_evidence(self):
         for timestamp in range(24):

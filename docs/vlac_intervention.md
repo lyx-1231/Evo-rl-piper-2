@@ -198,6 +198,39 @@ conda run -n vlac python tools/vlac_online_worker.py \
 误报与漏报，并留出未参与调参的视频验证。单 GPU 仍与策略争用资源；
 有独立 GPU 时可指定 `--vlac.device_map=cuda:1`。
 
+## 严格多阶段模式
+
+`vlac.staged_completion_enabled=false` 时保持原有单任务干预判断不变。
+
+开启严格多阶段模式：
+
+```bash
+--vlac.staged_completion_enabled=true \
+--vlac.stage1_reference_dir=/path/to/stage1/images \
+--vlac.stage2_reference_dir=/path/to/stage2/images \
+--vlac.stage1_timeout_s=60 \
+--vlac.stage2_timeout_s=60 \
+--vlac.stage2_completion_threshold=60 \
+--vlac.stage2_completion_samples=2 \
+--vlac.staged_success_confirm_s=1.0 \
+--vlac.staged_stall_confirm_samples=3 \
+--vlac.staged_regression_window_s=4 \
+--vlac.staged_regression_delta=0.15 \
+--vlac.staged_regression_confirm_samples=2 \
+--vlac.staged_regression_confirm_s=2.0
+```
+
+多阶段规则：
+
+- Stage 1 继续使用 VLAC 的 stage1 value 和阶段事件作为后端成功信号。
+- 只有当 Stage 1 被确认并锁存后，Stage 2 才有效。
+- Stage 2 需要连续 value 达到 `stage2_completion_threshold`、达到
+  `stage2_completion_samples` 个有效样本，并跨越 `staged_success_confirm_s`。
+- Stage 1 未完成时，即使 Stage 2 value 很高，`task_completed` 也保持 false。
+- 每个阶段分别执行超时检查、长期无进展检查和进展回退检查。
+- `stage_skipped` 仅用于干预告警，不会让后续阶段自动成功。
+- 只有所有阶段按顺序完成，episode 才预测为成功。
+
 ## 后续完成情况模块（设计，未实现）
 
 建议与进展监测独立，继续复用第三视角 RGB 短时序，不再打开相机：

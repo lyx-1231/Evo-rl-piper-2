@@ -72,6 +72,12 @@ class VLACInterventionConfig:
     stage2_completion_samples: int = 3
     stage2_completion_threshold: float = 75.0
     stage2_completion_window_samples: int = 5
+    staged_success_confirm_s: float = 1.0
+    staged_stall_confirm_samples: int = 3
+    staged_regression_window_s: float = 4.0
+    staged_regression_delta: float = 0.15
+    staged_regression_confirm_samples: int = 2
+    staged_regression_confirm_s: float = 2.0
     staged_completion_enabled: bool = False
     stage1_task: str | None = None
     stage1_reference_frames: int = 6
@@ -254,6 +260,20 @@ class VLACInterventionConfig:
             raise ValueError("vlac.window_score_threshold must be finite and < 0.")
         if not math.isfinite(self.alert_cooldown_s) or self.alert_cooldown_s < 0:
             raise ValueError("vlac.alert_cooldown_s must be finite and >= 0.")
+        for name in (
+            "staged_success_confirm_s",
+            "staged_regression_window_s",
+            "staged_regression_confirm_s",
+        ):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"vlac.{name} must be positive and finite")
+        if not 0 < self.staged_regression_delta <= 1:
+            raise ValueError("vlac.staged_regression_delta must be in (0, 1]")
+        if self.staged_regression_confirm_samples < 1:
+            raise ValueError("vlac.staged_regression_confirm_samples must be >= 1")
+        if self.staged_stall_confirm_samples < 1:
+            raise ValueError("vlac.staged_stall_confirm_samples must be >= 1")
 
 
 def _put_latest(target: queue.Queue, value: Any) -> None:
@@ -315,6 +335,12 @@ class VLACInterventionDetector:
         self._stage2_value_window: deque[float] = deque(
             maxlen=config.stage2_completion_window_samples
         )
+        self._stage2_success_timestamps: deque[float] = deque(
+            maxlen=config.stage2_completion_window_samples
+        )
+        self._staged_progress_history: deque[tuple[float, float]] = deque()
+        self._staged_regression_conditions: dict[str, tuple[float, int]] = {}
+        self._stage_status = ["pending", "pending"]
         self._skip_stage_probe_count = 0
         self._skip_stage_probe_started_at = None
 
@@ -427,6 +453,9 @@ class VLACInterventionDetector:
         self._value_monitor.reset()
         self._value_state = None
         self._stage2_value_window.clear()
+        self._stage2_success_timestamps.clear()
+        self._staged_progress_history.clear()
+        self._staged_regression_conditions.clear()
 
     def begin_episode(self) -> None:
         self._invalidate(preserve_placement_target=False)
@@ -444,6 +473,10 @@ class VLACInterventionDetector:
         self._stage1_step_started_at = None
         self._stage2_started_at = None
         self._stage2_value_window.clear()
+        self._stage2_success_timestamps.clear()
+        self._staged_progress_history.clear()
+        self._staged_regression_conditions.clear()
+        self._stage_status = ["pending", "pending"]
         self._skip_stage_probe_count = 0
         self._skip_stage_probe_started_at = None
 
@@ -549,6 +582,9 @@ class VLACInterventionDetector:
         if age < 0 or age > self.config.max_result_age_s or result["type"] != "value":
             self._reset_evidence()
             self._warn(f"完成度结果无效或过期 (age={age:.1f}s)，重新积累观察证据。", now)
+            return
+        if self.config.staged_completion_enabled:
+            self._poll_staged_value(result, now)
             return
         if self.config.staged_completion_enabled:
             result_stage = int(result.get("completion_stage", 2))
@@ -754,6 +790,246 @@ class VLACInterventionDetector:
             if now - self._alert_times.get(kind, float("-inf")) >= self.config.alert_cooldown_s:
                 self._alert_times[kind] = now
                 LOGGER.warning("需要人工干预：%s。", reason)
+
+    def _poll_staged_value(self, result: dict, now: float) -> None:
+        """Strict Robometer-style stage sequencing using VLAC stage values."""
+        if self._task_completed:
+            # A stationary final scene is the expected post-completion state.
+            # Do not feed it back into stall/regression/timeout monitoring.
+            return
+        timestamp = float(result["timestamp"])
+        result_stage = int(result.get("completion_stage", 1))
+        if result_stage not in (1, 2):
+            self._warn(f"VLAC returned unsupported staged result {result_stage}", now)
+            return
+
+        if result_stage != self._completion_stage:
+            self._completion_stage = result_stage
+            self._value_monitor.reset()
+            self._value_state = None
+            self._staged_progress_history.clear()
+            self._staged_regression_conditions.clear()
+            if result_stage == 2:
+                self._stage2_started_at = timestamp
+                self._stage2_value_window.clear()
+                self._stage2_success_timestamps.clear()
+
+        self._stage1_events = dict(
+            result.get("stage1_events", self._stage1_events)
+        )
+        worker_stage1_latched = bool(result.get("stage1_latched", False))
+        if (
+            worker_stage1_latched
+            and not self._stage1_timed_out
+            and not self._stage1_latched
+        ):
+            self._stage1_latched = True
+            self._stage_status[0] = "completed"
+            self._stage1_completed_at = timestamp
+            LOGGER.info("VLAC staged: Stage 1 completed.")
+
+        raw_progress = (
+            result.get("stage1_value")
+            if result_stage == 1 and result.get("stage1_value") is not None
+            else result.get("value")
+        )
+        if (
+            isinstance(raw_progress, bool)
+            or not isinstance(raw_progress, (int, float))
+            or not math.isfinite(raw_progress)
+            or not 0 <= raw_progress <= 100
+        ):
+            self._warn("VLAC 无法解析当前阶段的 value，清除阶段证据。", now)
+            self._staged_progress_history.clear()
+            self._staged_regression_conditions.clear()
+            return
+        progress = float(raw_progress) / 100.0
+        self._staged_progress_history.append((timestamp, progress))
+        while (
+            self._staged_progress_history
+            and self._staged_progress_history[0][0]
+            < timestamp - self.config.stall_window_s
+        ):
+            self._staged_progress_history.popleft()
+
+        if result_stage == 1:
+            self._update_stage1_skip_probe(result, now)
+            if self._stage1_started_at is None:
+                self._stage1_started_at = timestamp
+            if (
+                not self._stage1_latched
+                and timestamp - self._stage1_started_at
+                >= self.config.stage1_timeout_s
+            ):
+                if self.config.stage1_timeout_rejects_latch:
+                    self._stage1_timed_out = True
+                self._alert(
+                    "stage1_timeout",
+                    "Stage 1 超过阶段时限仍未完成，需要人工干预。",
+                    now,
+                )
+        else:
+            if not self._stage1_latched:
+                self._warn(
+                    "VLAC 已进入 Stage 2，但 Stage 1 尚未完成；"
+                    "最终任务不能判定为成功。",
+                    now,
+                )
+                self._stage2_value_window.clear()
+                self._stage2_success_timestamps.clear()
+                return
+            self._update_stage2_completion(
+                raw_value=float(result.get("value", 0.0)),
+                timestamp=timestamp,
+            )
+            if (
+                self._stage1_latched
+                and not self._task_completed
+                and self._stage2_started_at is not None
+                and timestamp - self._stage2_started_at
+                >= self.config.stage2_timeout_s
+            ):
+                self._alert(
+                    "stage2_timeout",
+                    "Stage 1 已完成，但 Stage 2 超过阶段时限仍未完成，需要人工干预。",
+                    now,
+                )
+
+        elapsed = timestamp - (
+            self._stage1_started_at
+            if result_stage == 1 and self._stage1_started_at is not None
+            else (self._stage2_started_at or timestamp)
+        )
+        if elapsed >= self.config.startup_grace_s and len(self._staged_progress_history) >= 2:
+            earliest_time = self._staged_progress_history[0][0]
+            earliest_progress = next(
+                progress
+                for stamp, progress in self._staged_progress_history
+                if stamp >= earliest_time
+            )
+            gain = progress - earliest_progress
+            coverage = timestamp - earliest_time
+            stall = (
+                coverage >= self.config.stall_window_s - self.config.sample_interval_s
+                and len(self._staged_progress_history) >= self.config.stall_min_samples
+                and gain < self.config.value_min_progress / 100.0
+            )
+            if self._staged_condition_confirmed(
+                "stall",
+                stall,
+                timestamp,
+                self.config.stall_confirm_s,
+                self.config.staged_stall_confirm_samples,
+            ):
+                self._alert(
+                    "stalled",
+                    f"Stage {result_stage} 长期无明显进展 "
+                    f"(progress={progress:.3f}, gain={gain:+.3f})。",
+                    now,
+                )
+
+            recent = [
+                value
+                for stamp, value in self._staged_progress_history
+                if stamp >= timestamp - self.config.staged_regression_window_s
+            ]
+            regression = bool(recent) and progress - max(recent) <= -self.config.staged_regression_delta
+            if self._staged_condition_confirmed(
+                "regression",
+                regression,
+                timestamp,
+                self.config.staged_regression_confirm_s,
+                self.config.staged_regression_confirm_samples,
+            ):
+                self._alert(
+                    "regressed",
+                    f"Stage {result_stage} 进展明显回退 "
+                    f"(progress={progress:.3f})。",
+                    now,
+                )
+
+        if self.config.log_scores:
+            LOGGER.info(
+                "VLAC staged stage=%d progress=%.3f success_threshold=%.2f "
+                "stage1_latched=%s task_completed=%s",
+                result_stage,
+                progress,
+                (
+                    self.config.stage1_event_value_threshold / 100.0
+                    if result_stage == 1
+                    else self.config.stage2_completion_threshold / 100.0
+                ),
+                self._stage1_latched,
+                self._task_completed,
+            )
+
+    def _update_stage2_completion(self, raw_value: float, timestamp: float) -> None:
+        threshold = self.config.stage2_completion_threshold
+        if raw_value < threshold:
+            self._stage2_value_window.clear()
+            self._stage2_success_timestamps.clear()
+            return
+        self._stage2_value_window.append(raw_value)
+        self._stage2_success_timestamps.append(timestamp)
+        if (
+            len(self._stage2_value_window) >= self.config.stage2_completion_samples
+            and self._stage2_success_timestamps[-1]
+            - self._stage2_success_timestamps[0]
+            >= self.config.staged_success_confirm_s
+        ):
+            self._stage_status[1] = "completed"
+            if not self._task_completed:
+                LOGGER.info(
+                    "VLAC staged: Stage 2 completed after confirmed Stage 1; "
+                    "predicted episode success."
+                )
+            self._task_completed = True
+
+    def _update_stage1_skip_probe(self, result: dict, now: float) -> None:
+        timestamp = float(result["timestamp"])
+        final_probe_value = result.get("final_probe_value")
+        if (
+            isinstance(final_probe_value, (int, float))
+            and not isinstance(final_probe_value, bool)
+            and final_probe_value >= self.config.skip_stage_value_threshold
+            and not self._stage1_latched
+        ):
+            self._skip_stage_probe_count += 1
+            if self._skip_stage_probe_started_at is None:
+                self._skip_stage_probe_started_at = timestamp
+        else:
+            self._skip_stage_probe_count = 0
+            self._skip_stage_probe_started_at = None
+            return
+        if (
+            self._skip_stage_probe_count >= self.config.skip_stage_confirm_samples
+            and self._skip_stage_probe_started_at is not None
+            and timestamp - self._skip_stage_probe_started_at
+            >= self.config.skip_stage_confirm_s
+        ):
+            self._alert(
+                "stage_skipped",
+                "Stage 1 尚未完成，但最终杯子状态持续接近完成；"
+                "疑似跳过倒水阶段，需要人工干预。",
+                now,
+            )
+
+    def _staged_condition_confirmed(
+        self,
+        key: str,
+        condition: bool,
+        timestamp: float,
+        duration: float,
+        samples: int,
+    ) -> bool:
+        if not condition:
+            self._staged_regression_conditions.pop(key, None)
+            return False
+        since, count = self._staged_regression_conditions.get(
+            key, (timestamp, 0)
+        )
+        self._staged_regression_conditions[key] = (since, count + 1)
+        return count + 1 >= samples and timestamp - since >= duration
 
     def _alert(self, kind: str, reason: str, now: float) -> None:
         if now - self._alert_times.get(kind, float("-inf")) >= self.config.alert_cooldown_s:
