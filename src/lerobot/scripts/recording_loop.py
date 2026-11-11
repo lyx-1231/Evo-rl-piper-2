@@ -113,6 +113,7 @@ def record_loop(
     collector_policy_id_human: str = "human",
     acp_inference: ACPInferenceConfig | None = None,
     vlac_detector: Any | None = None,
+    recovery_vlm_monitor: Any | None = None,
     communication_retry_timeout_s: float = 2.0,
     communication_retry_interval_s: float = 0.1,
 ):
@@ -270,6 +271,13 @@ def record_loop(
 
         # Get robot observation
         obs = robot.get_observation()
+
+        # Advisory Qwen monitor reuses the frames already captured by the robot cameras.
+        if recovery_vlm_monitor is not None:
+            try:
+                recovery_vlm_monitor.update(obs)
+            except Exception:
+                logging.exception("Recovery VLM sampling failed; recording continues.")
 
         # The monitor only consumes existing RGB observations; it never opens a camera.
         if vlac_detector is not None:

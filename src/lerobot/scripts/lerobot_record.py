@@ -106,6 +106,7 @@ from lerobot.scripts.recording_hil import (
     _predict_policy_action_with_acp_inference,  # noqa: F401
 )
 from lerobot.scripts.recording_loop import record_loop
+from lerobot.scripts.recovery_vlm_monitor import RecoveryVLMConfig, RecoveryVLMMonitor
 from lerobot.teleoperators import (  # noqa: F401
     TeleoperatorConfig,
     bi_openarm_leader,
@@ -239,6 +240,8 @@ class RecordConfig:
     communication_retry_timeout_s: float = 2.0
     # Sleep interval between communication retries (seconds).
     communication_retry_interval_s: float = 0.1
+    # Optional advisory Qwen service client; the Qwen model itself runs in another environment.
+    recovery_vlm: RecoveryVLMConfig = field(default_factory=RecoveryVLMConfig)
 
     def __post_init__(self):
         # HACK: We parse again the cli args here to get the pretrained path if there was one.
@@ -370,6 +373,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
     listener = None
     policy_sync_executor = None
     vlac_detector = None
+    recovery_vlm_monitor = None
 
     try:
         if cfg.resume:
@@ -471,9 +475,30 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
             # Load and warm up VLAC before the robot/camera is connected.
             vlac_detector.start()
 
+        if cfg.recovery_vlm.enable:
+            missing_cameras = [
+                key for key in cfg.recovery_vlm.camera_keys if key not in robot.observation_features
+            ]
+            if missing_cameras:
+                raise ValueError(
+                    "recovery_vlm camera keys are missing from robot observations: "
+                    f"{missing_cameras}. Available keys: {list(robot.observation_features)}"
+                )
+            for key in cfg.recovery_vlm.camera_keys:
+                camera = getattr(robot, "cameras", {}).get(key)
+                color_mode = getattr(getattr(camera, "config", None), "color_mode", "rgb")
+                if getattr(color_mode, "value", color_mode) != "rgb":
+                    raise ValueError(f"recovery_vlm requires camera {key!r} to use color_mode=rgb.")
+            recovery_vlm_monitor = RecoveryVLMMonitor(
+                cfg.recovery_vlm,
+                task=cfg.dataset.single_task,
+            )
+
         robot.connect()
         if teleop is not None:
             teleop.connect()
+        if recovery_vlm_monitor is not None:
+            recovery_vlm_monitor.start()
         on_record_connected = getattr(cfg, "_on_record_connected", None)
         if callable(on_record_connected):
             on_record_connected(robot, teleop)
@@ -507,31 +532,38 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                 log_say(f"Recording episode {dataset.num_episodes}", cfg.play_sounds)
                 if vlac_detector is not None:
                     vlac_detector.begin_episode()
-                record_loop(
-                    robot=robot,
-                    events=events,
-                    fps=cfg.dataset.fps,
-                    teleop_action_processor=teleop_action_processor,
-                    robot_action_processor=robot_action_processor,
-                    robot_observation_processor=robot_observation_processor,
-                    teleop=teleop,
-                    policy=policy,
-                    preprocessor=preprocessor,
-                    postprocessor=postprocessor,
-                    dataset=dataset,
-                    control_time_s=cfg.dataset.episode_time_s,
-                    single_task=cfg.dataset.single_task,
-                    display_data=cfg.display_data,
-                    display_compressed_images=display_compressed_images,
-                    policy_sync_executor=policy_sync_executor,
-                    intervention_state_machine_enabled=cfg.intervention_state_machine_enabled,
-                    collector_policy_id_policy=collector_policy_id_policy,
-                    collector_policy_id_human=collector_policy_id_human,
-                    acp_inference=cfg.acp_inference,
-                    vlac_detector=vlac_detector,
-                    communication_retry_timeout_s=cfg.communication_retry_timeout_s,
-                    communication_retry_interval_s=cfg.communication_retry_interval_s,
-                )
+                if recovery_vlm_monitor is not None:
+                    recovery_vlm_monitor.begin_episode(dataset.num_episodes)
+                try:
+                    record_loop(
+                        robot=robot,
+                        events=events,
+                        fps=cfg.dataset.fps,
+                        teleop_action_processor=teleop_action_processor,
+                        robot_action_processor=robot_action_processor,
+                        robot_observation_processor=robot_observation_processor,
+                        teleop=teleop,
+                        policy=policy,
+                        preprocessor=preprocessor,
+                        postprocessor=postprocessor,
+                        dataset=dataset,
+                        control_time_s=cfg.dataset.episode_time_s,
+                        single_task=cfg.dataset.single_task,
+                        display_data=cfg.display_data,
+                        display_compressed_images=display_compressed_images,
+                        policy_sync_executor=policy_sync_executor,
+                        intervention_state_machine_enabled=cfg.intervention_state_machine_enabled,
+                        collector_policy_id_policy=collector_policy_id_policy,
+                        collector_policy_id_human=collector_policy_id_human,
+                        acp_inference=cfg.acp_inference,
+                        vlac_detector=vlac_detector,
+                        recovery_vlm_monitor=recovery_vlm_monitor,
+                        communication_retry_timeout_s=cfg.communication_retry_timeout_s,
+                        communication_retry_interval_s=cfg.communication_retry_interval_s,
+                    )
+                finally:
+                    if recovery_vlm_monitor is not None:
+                        recovery_vlm_monitor.end_episode()
 
                 if vlac_detector is not None:
                     vlac_detector.end_episode()
@@ -606,6 +638,8 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
     finally:
         if vlac_detector is not None:
             vlac_detector.close()
+        if recovery_vlm_monitor is not None:
+            recovery_vlm_monitor.close()
         log_say("Stop recording", cfg.play_sounds, blocking=True)
 
         if dataset:
