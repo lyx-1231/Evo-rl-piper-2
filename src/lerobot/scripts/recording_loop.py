@@ -289,7 +289,7 @@ def record_loop(
                 intervention_events = drain_events()
 
         # Advisory Qwen monitor reuses the frames already captured by the robot cameras and
-        # only analyzes a recent head clip when VLAC/SAM2 has emitted a new intervention event.
+        # only analyzes the current single head image when VLAC/SAM2 has emitted a new intervention event.
         if recovery_vlm_monitor is not None:
             try:
                 recovery_vlm_monitor.update(obs, trigger_events=intervention_events)

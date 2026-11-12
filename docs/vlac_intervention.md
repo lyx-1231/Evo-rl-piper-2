@@ -260,3 +260,45 @@ conda run -n vlac python tools/vlac_online_worker.py \
 通用框架可以复用，任务条件和所需视觉能力仍随任务变化，不能承诺任意任务免标定。
 VLAC 原生 done 接口此前在成功图像上也出现过误判，不应直接重新设为硬门槛；
 应先评测，必要时采用适合任务语义核验的模型或经过标注数据适配的验证器。
+
+## Qwen：干预触发后的单张 head 图像诊断
+
+`lerobot-human-inloop-record` 收到 VLAC 或 SAM2 的干预事件后，立即复制当前循环中的一张 head RGB 图像，异步发送给独立 `qwenvl` 服务。普通控制帧不触发 Qwen，也不再缓存历史图像。单图测试脚本和 HTTP 服务共用 `scripts/recovery_vlm_single_image.py` 中的提示词、固定语言及结果校验。模型输入为当前任务和一张图像，按单图脚本默认的 `--trigger none`、空 `--context` 生成完全相同的提示词；检测器事件用于触发和日志关联，不另外改变这份提示词。
+
+分类规则与单图测试一致：
+
+- 水壶倒置、侧倒或横躺：`KETTLE_TIPPED_OVER`，优先扶正。
+- 水壶未被抬离桌面，仍受桌面支撑，且未放上盘子：`KETTLE_GRASP_FAILED`。
+- 只要图像确认水壶至少有一部分在绿色盘子上但没有居中，就选择 `KETTLE_PLACEMENT_MISALIGNED`；SAM2 放置偏移是辅助证据，不是额外前提。
+- 只有明确看到水壶直立且已居中放在绿色盘子上：`NO_CLEAR_FAILURE`。
+- 只有完全看不清水壶姿态、盘面接触或桌面支撑关系：`UNCERTAIN_FAILURE`。
+
+不再要求额外证明曾尝试抓取或已经松爪。模型只选恢复 ID，完整英文文本由固定映射填入。服务把图像最长边缩到最多 640 像素，与单图脚本默认设置一致。
+
+更新后需要重新启动 Qwen 服务；已经运行的服务不会自动加载新代码。例如在单独终端用 CPU 启动：
+
+```bash
+cd "$HOME/project/Evo-RL"
+conda run --no-capture-output -n qwenvl python scripts/recovery_vlm_qwen_service.py \
+  --model-path "$HOME/.cache/huggingface/hub/models--unsloth--Qwen3-VL-4B-Instruct" \
+  --device-map cpu \
+  --host 127.0.0.1 \
+  --port 8765
+```
+
+采集命令保留原有 VLAC/SAM2 配置，Qwen 部分使用：
+
+```bash
+  --recovery_vlm.enable=true \
+  --recovery_vlm.service_url=http://127.0.0.1:8765/predict \
+  --recovery_vlm.camera_keys='[head]' \
+  --recovery_vlm.max_new_tokens=512 \
+  --recovery_vlm.request_timeout_s=300.0 \
+  --recovery_vlm.output_path=./outputs/kettle_recovery_vlm_single_image.jsonl
+```
+
+输出包含物体状态、位置关系、失败原因、自评置信度、证据、恢复 ID 和完整英文指令，打印在采集终端并保存到 `recovery_vlm.output_path`。干预时间和检测器原始日志仍以 `intervention_detected` 事件立即写入，随后 `prediction` 事件关联原触发事件。单图结果的 `frame_count=1`、`clip_duration_s=0`，`frame_elapsed_s` 为截图时的 episode 时间。
+
+`sample_interval_s`、`history_duration_s`、`max_frames` 保留以兼容旧命令，但不再控制图像采样，传入旧值也始终只发送一张图。默认输出上限已改为 512；旧命令显式指定 `max_new_tokens=160` 时仍会覆盖默认值，应改为 512，以容纳物体描述和诊断 JSON。
+
+继续沿用已有的异步等待策略：最多一个执行中请求和一个待处理快照。模型繁忙时，新干预会替换待处理快照为最新图像，并合并其触发事件；每条检测器告警仍分别写日志。单张图减少视觉输入量，但 CPU 推理仍需等待模型完成才能打印诊断。

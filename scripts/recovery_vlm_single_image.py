@@ -1,0 +1,162 @@
+"""Shared single-image recovery prompt and fixed vocabulary; no model/robot imports."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+FAILURE_REASONS = {
+    "KETTLE_GRASP_FAILED",
+    "KETTLE_TIPPED_OVER",
+    "KETTLE_PLACEMENT_MISALIGNED",
+    "NO_CLEAR_FAILURE",
+    "UNCERTAIN_FAILURE",
+}
+RECOVERY_LANGUAGES = {
+    "REGRASP_KETTLE_FROM_ABOVE": (
+        "Move the gripper above the kettle, align it with the kettle, and grasp the kettle again."
+    ),
+    "UPRIGHT_KETTLE_THEN_REGRASP": "Upright the kettle first, then grasp the kettle again.",
+    "REGRASP_KETTLE_AND_REPLACE_ON_PLATE": (
+        "Regrasp the kettle, align it with the green plate, and place it at the center of the green plate."
+    ),
+}
+REASON_TO_LANGUAGE = {
+    "KETTLE_GRASP_FAILED": "REGRASP_KETTLE_FROM_ABOVE",
+    "KETTLE_TIPPED_OVER": "UPRIGHT_KETTLE_THEN_REGRASP",
+    "KETTLE_PLACEMENT_MISALIGNED": "REGRASP_KETTLE_AND_REPLACE_ON_PLATE",
+}
+
+
+def _parse_and_validate(text: str) -> dict[str, Any]:
+    candidate = text.strip()
+    if candidate.startswith("```"):
+        candidate = re.sub(r"^```(?:json)?\s*|\s*```$", "", candidate, flags=re.IGNORECASE)
+    decoder = json.JSONDecoder()
+    result = None
+    for match in re.finditer(r"\{", candidate):
+        try:
+            parsed, _ = decoder.raw_decode(candidate[match.start():])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            result = parsed
+            break
+    if result is None:
+        raise ValueError("model response did not contain a JSON object")
+    detected = result.get("failure_detected")
+    reason_id = result.get("failure_reason_id")
+    language_id = result.get("recovery_language_id")
+    confidence = result.get("confidence")
+    evidence = result.get("evidence", "")
+    if not isinstance(detected, bool) or reason_id not in FAILURE_REASONS:
+        raise ValueError("model returned invalid detection fields")
+    if detected:
+        if reason_id not in REASON_TO_LANGUAGE or language_id != REASON_TO_LANGUAGE[reason_id]:
+            raise ValueError("model returned an invalid reason/language mapping")
+    elif reason_id not in {"NO_CLEAR_FAILURE", "UNCERTAIN_FAILURE"} or language_id is not None:
+        raise ValueError("non-failure response must use a null recovery language")
+    if not isinstance(confidence, (int, float)) or isinstance(confidence, bool) or not 0 <= confidence <= 1:
+        raise ValueError("model returned invalid confidence")
+    if not isinstance(evidence, str):
+        raise ValueError("model returned invalid evidence")
+    return {
+        "failure_detected": detected,
+        "failure_reason_id": reason_id,
+        "recovery_language_id": language_id,
+        "confidence": float(confidence),
+        "evidence": evidence,
+    }
+
+
+TRIGGERS = {
+    "none": "没有检测器上下文。按下述单图恢复分类约定判断当前可见状态。",
+    "vlac_stalled": "外部 VLAC 已判断任务长期无进展；结合当前水壶的支撑、抬升和放置位置分类。",
+    "sam2_placement_misaligned": "外部 SAM2 已报告放置偏移；仍按下述规则区分未抓起、部分放到盘子上但偏心、翻倒。",
+    "sam2_tracking_lost": "外部 SAM2 丢失跟踪；定位丢失本身不能证明物体翻倒或放置偏移。",
+}
+
+
+def build_prompt(task: str, trigger: str, context: str) -> str:
+    return f"""你是机器人单张 head 相机图像的场景诊断器。只输入一张当前图像。
+任务：{task}
+外部触发信息：{TRIGGERS[trigger]}
+用户补充上下文（可为空）：{context}
+先观察可见物体，重点定位水壶、夹爪、绿色盘子；描述它们在画面中的大致位置、
+水壶是直立还是侧倒、由桌面/盘子支撑还是被夹持、夹爪与水壶的接触/分离关系、
+水壶相对盘子中心的位置。无法看清要明确说明，不得虚构物体、深度或抓持状态。
+位置仅用图像左/中/右、上/中/下等定性描述；画面上方不等于物理高度更高。
+
+本测试采用以下固定的单图恢复分类约定：依据当前可见状态选择下一步恢复动作，
+不要求从单图重建之前的动作过程。KETTLE_GRASP_FAILED 在本测试中包括“水壶仍在桌面且未到盘子上，
+需要重新抓取”的状态，不要求额外证明之前已经尝试抓取。不要仅因动作阶段未知或未看到松爪就拒绝分类。
+按以下优先级选择固定失败原因和恢复 ID：
+1. KETTLE_TIPPED_OVER -> UPRIGHT_KETTLE_THEN_REGRASP。
+   只要水壶倒置（底朝上）、侧倒或横躺，就选择本类，无论水壶是否接触绿色盘子；先扶正再抓取。
+   不要将相机透视或正常直立状态下的轻微倾斜误判成倒置/侧倒。
+2. KETTLE_GRASP_FAILED -> REGRASP_KETTLE_FROM_ABOVE。
+   水壶没有被夹爪夹起抬高离开桌面，仍由桌面支撑，并且水壶没有任何部位放置在绿色盘子上时，选择本类。
+   即使不知道此前是否尝试抓取、夹爪是否曾松开，只要上述当前状态清楚，也必须按本类输出。
+   例：直立水壶留在盘子旁的桌面，夹爪在别处或空夹，应判断为需要从上方重新抓取，
+   不能以“未显示动作阶段”“无法确认抓取失败或放置失败”为由输出 UNCERTAIN_FAILURE。
+3. KETTLE_PLACEMENT_MISALIGNED -> REGRASP_KETTLE_AND_REPLACE_ON_PLATE。
+   只要当前图像确认水壶至少有一部分已经放在绿色盘子上，但没有放到盘子中心，就选择本类。
+   如果外部 SAM2 已报告放置偏移，这条规则仍然适用；SAM2 触发信息是辅助证据，不是选择本类的额外前提。
+   重点看水壶底部/主体与盘面的真实接触或支撑关系；仅壶嘴、把手或轮廓的投影重叠不算部分放在盘子上。
+   水壶即使同时还有一部分接触桌面，只要已经有任何部位在绿色盘子上且明显未居中，也必须选择本类。
+   不要求额外证明夹爪已经释放。只有确认水壶没有任何部位在盘子上，才按第 2 类。
+4. NO_CLEAR_FAILURE：只有在图像中明确看到水壶直立且已经居中放在绿色盘子上时，才选择本类。
+   不能因为水壶看起来稳定、夹爪可能已经释放、或当前画面没有明显动作，就推断任务成功。
+   也不能仅凭水壶位于盘子附近、部分遮挡盘子或相机视角推断“已居中”。
+5. UNCERTAIN_FAILURE：仅在水壶/盘子被严重遮挡、底部支撑或是否抬离桌面看不清、
+   图像模糊导致不能区分以上状态时使用。动作阶段未知或未看到松爪本身不是使用本类的理由。
+单图中的物体接触和支撑关系是判断依据；画面上方不等于物理抬高，不能虚构此前的抬升或滑落过程。
+当外部触发信息为 SAM2 放置偏移时，优先检查水壶是否至少有一部分在盘面上；有部分在盘面上且未居中按第 3 类，完全不在盘面上才按第 2 类。
+前三类 failure_detected=true；后两类 failure_detected=false 且 recovery_language_id=null。
+evidence 必须说明水壶是否倒置/侧倒、是否仍受桌面支撑、是否在盘子上及是否居中，并对应上述分类规则。
+固定英文指令（只能选择 ID，不要改写）：
+{json.dumps(RECOVERY_LANGUAGES, ensure_ascii=False)}
+只输出一个 JSON 对象，无 Markdown。描述用简短中文，最多列出 4 个关键物体和 3 条位置关系。
+格式：
+{{"objects":[{{"name":"水壶","location":"画面位置","state":"可见状态"}}],
+"spatial_relations":["物体之间的可见关系"],
+"failure_detected":false,"failure_reason_id":"UNCERTAIN_FAILURE",
+"recovery_language_id":null,"confidence":0.5,"evidence":"关键可见证据及缺失信息"}}
+confidence 是所选诊断的自评置信度，不是经过校准的概率。
+"""
+
+
+def parse_result(text: str) -> dict[str, Any]:
+    # Reuse the rollout service's exact reason/language validation.
+    diagnosis = _parse_and_validate(text)
+    decoder = json.JSONDecoder()
+    document = None
+    for match in re.finditer(r"\{", text):
+        try:
+            value, _ = decoder.raw_decode(text[match.start():])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            document = value
+            break
+    if document is None:
+        raise ValueError("Response has no JSON object")
+    objects = document.get("objects")
+    relations = document.get("spatial_relations")
+    if not isinstance(objects, list) or any(
+        not isinstance(obj, dict)
+        or any(not isinstance(obj.get(key), str) for key in ("name", "location", "state"))
+        for obj in objects
+    ):
+        raise ValueError("objects must contain name/location/state strings")
+    if not isinstance(relations, list) or any(not isinstance(item, str) for item in relations):
+        raise ValueError("spatial_relations must be a list of strings")
+    language_id = diagnosis["recovery_language_id"]
+    return {
+        "objects": objects,
+        "spatial_relations": relations,
+        **diagnosis,
+        "recovery_language": RECOVERY_LANGUAGES.get(language_id),
+    }
+

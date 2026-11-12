@@ -12,7 +12,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -52,10 +51,11 @@ class RecoveryVLMConfig:
     service_url: str = "http://127.0.0.1:8765/predict"
     request_timeout_s: float = 90.0
     camera_keys: list[str] = field(default_factory=lambda: ["head"])
+    # Legacy CLI options retained for compatibility; inference always uses one trigger frame.
     sample_interval_s: float = 1.0
-    history_duration_s: float = 8.0
-    max_frames: int = 9
-    max_new_tokens: int = 160
+    history_duration_s: float = 0.0
+    max_frames: int = 1
+    max_new_tokens: int = 512
     jpeg_quality: int = 85
     recovery_languages: list[str] = field(default_factory=lambda: list(RECOVERY_LANGUAGES.values()))
     output_path: str | None = None
@@ -72,10 +72,10 @@ class RecoveryVLMConfig:
             raise ValueError("recovery_vlm.request_timeout_s must be positive and finite.")
         if self.sample_interval_s <= 0 or not np.isfinite(self.sample_interval_s):
             raise ValueError("recovery_vlm.sample_interval_s must be positive and finite.")
-        if not np.isfinite(self.history_duration_s) or self.history_duration_s < self.sample_interval_s:
-            raise ValueError("recovery_vlm.history_duration_s must be finite and >= sample_interval_s.")
-        if not isinstance(self.max_frames, int) or isinstance(self.max_frames, bool) or not 3 <= self.max_frames <= 16:
-            raise ValueError("recovery_vlm.max_frames must be an integer between 3 and 16.")
+        if not np.isfinite(self.history_duration_s) or self.history_duration_s < 0:
+            raise ValueError("recovery_vlm.history_duration_s must be finite and >= 0.")
+        if not isinstance(self.max_frames, int) or isinstance(self.max_frames, bool) or not 1 <= self.max_frames <= 16:
+            raise ValueError("recovery_vlm.max_frames must be an integer between 1 and 16.")
         if not isinstance(self.max_new_tokens, int) or isinstance(self.max_new_tokens, bool) or not 32 <= self.max_new_tokens <= 512:
             raise ValueError("recovery_vlm.max_new_tokens must be between 32 and 512.")
         if not 30 <= self.jpeg_quality <= 100:
@@ -83,7 +83,7 @@ class RecoveryVLMConfig:
 
 
 def parse_vlm_json(text: str) -> dict[str, Any]:
-    """Parse a response and enforce the fixed failure-to-language mapping."""
+    """Parse the same structured response contract used by the single-image benchmark."""
     candidate = text.strip()
     if candidate.startswith("```"):
         candidate = re.sub(r"^```(?:json)?\s*|\s*```$", "", candidate, flags=re.IGNORECASE)
@@ -119,7 +119,21 @@ def parse_vlm_json(text: str) -> dict[str, Any]:
         raise ValueError("Qwen confidence must be in [0, 1].")
     if not isinstance(evidence, str):
         raise ValueError("Qwen evidence must be a string.")
+    # Keep rollout validation identical to scripts/qwen_single_image_benchmark.py:
+    # every accepted response must include the scene observations requested by the prompt.
+    objects = result.get("objects")
+    relations = result.get("spatial_relations")
+    if not isinstance(objects, list) or any(
+        not isinstance(obj, dict)
+        or any(not isinstance(obj.get(key), str) for key in ("name", "location", "state"))
+        for obj in objects
+    ):
+        raise ValueError("Qwen objects must contain name/location/state strings.")
+    if not isinstance(relations, list) or any(not isinstance(item, str) for item in relations):
+        raise ValueError("Qwen spatial_relations must be a list of strings.")
     return {
+        "objects": objects,
+        "spatial_relations": relations,
         "failure_detected": detected,
         "failure_reason_id": reason_id,
         "recovery_language_id": language_id,
@@ -130,13 +144,13 @@ def parse_vlm_json(text: str) -> dict[str, Any]:
 
 
 class RecoveryVLMMonitor:
-    """Caches head frames and submits them only when VLAC/SAM2 reports an intervention."""
+    """Freezes one current head frame when VLAC/SAM2 reports an intervention."""
 
     def __init__(self, config: RecoveryVLMConfig, task: str, output_path: str | Path | None = None):
         self.config = config
         self.task = task
         self.output_path = Path(output_path or config.output_path or "/tmp/cup_recovery_vlm.jsonl").expanduser()
-        # Keep at most one pending temporal clip. When CPU inference is slow,
+        # Keep at most one pending snapshot. When CPU inference is slow,
         # pending detector events are merged into the next request instead.
         self._jobs: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
         self._stop = threading.Event()
@@ -145,7 +159,6 @@ class RecoveryVLMMonitor:
         self._attempt_index = 0
         self._episode_started_t: float | None = None
         self._active = False
-        self._frame_history: deque[tuple[float, np.ndarray]] = deque(maxlen=config.max_frames)
         self._sample_count = 0
         self._write_lock = threading.Lock()
         self.run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -163,8 +176,8 @@ class RecoveryVLMMonitor:
         self._thread = threading.Thread(target=self._run_worker, name="recovery-vlm-http", daemon=True)
         self._thread.start()
         LOGGER.info(
-            "Event-triggered Recovery VLM ready: head history=%.1fs interval=%.1fs max_frames=%s events=%s",
-            self.config.history_duration_s, self.config.sample_interval_s, self.config.max_frames, self.output_path,
+            "Event-triggered Recovery VLM ready: single current head image, max_new_tokens=%s events=%s",
+            self.config.max_new_tokens, self.output_path,
         )
 
     def begin_episode(self, episode_index: int) -> None:
@@ -172,12 +185,10 @@ class RecoveryVLMMonitor:
         self._attempt_index += 1
         self._episode_started_t = time.monotonic()
         self._active = True
-        self._frame_history.clear()
         self._sample_count = 0
 
     def end_episode(self) -> None:
         self._active = False
-        self._frame_history.clear()
         try:
             self._emit({
                 "event": "episode_end", "run_id": self.run_id,
@@ -208,6 +219,8 @@ class RecoveryVLMMonitor:
                     sample_index=self._sample_count,
                     elapsed_s=elapsed_s,
                 )
+        if not trigger_events:
+            return
         frame = observation.get("head")
         if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[-1] != 3 or frame.dtype != np.uint8:
             LOGGER.warning("Recovery VLM skipped frame: missing valid head RGB observation.")
@@ -227,28 +240,15 @@ class RecoveryVLMMonitor:
                 except Exception:
                     LOGGER.exception("Recovery VLM could not write skipped-inference event; recording continues.")
             return
-        # Retain sampled observations independently of inference speed. Only copy
-        # sampled/trigger frames, never keep references to a reusable camera buffer.
-        while self._frame_history and self._frame_history[0][0] < now - self.config.history_duration_s:
-            self._frame_history.popleft()
-        if not self._frame_history or now - self._frame_history[-1][0] >= self.config.sample_interval_s:
-            self._frame_history.append((now, np.array(frame, copy=True, order="C")))
-        if not trigger_events:
-            return
-        frames = list(self._frame_history)
-        if frames[-1][0] != now:
-            frames.append((now, np.array(frame, copy=True, order="C")))
-        frames = frames[-self.config.max_frames:]
-        # Freeze the clip at the detector trigger, including an off-cadence current
-        # frame. Episode reset or subsequent camera updates cannot alter this job.
-        started_t = self._episode_started_t if self._episode_started_t is not None else now
-        clip = [{"elapsed_s": timestamp - started_t, "frame": image} for timestamp, image in frames]
+        # Freeze the observation immediately at the trigger, never in the HTTP
+        # worker: camera buffers may be reused before slow inference starts.
+        snapshot = [{"elapsed_s": elapsed_s, "frame": np.array(frame, copy=True, order="C")}]
         self._enqueue_job({
             "episode_index": self._episode_index,
             "attempt_index": self._attempt_index,
             "elapsed_s": elapsed_s,
             "sample_index": self._sample_count,
-            "frames": clip,
+            "frames": snapshot,
             "trigger_events": trigger_events,
         })
 
@@ -375,17 +375,15 @@ class RecoveryVLMMonitor:
                 result = self._infer(job)
                 event.update(result)
                 event["inference_s"] = round(time.monotonic() - started_t, 3)
-                if result["failure_detected"]:
-                    LOGGER.warning(
-                        "Recovery VLM episode=%s: reason=%s confidence=%.2f recovery=%s evidence=%s",
-                        job["episode_index"], result["failure_reason_id"], result["confidence"],
-                        result["recovery_language"], result["evidence"],
-                    )
-                else:
-                    LOGGER.info(
-                        "Recovery VLM episode=%s: %s (confidence=%.2f): %s",
-                        job["episode_index"], result["failure_reason_id"], result["confidence"], result["evidence"],
-                    )
+                log_result = LOGGER.warning if result["failure_detected"] else LOGGER.info
+                log_result(
+                    "Recovery VLM episode=%s: reason=%s confidence=%.2f evidence=%s\n"
+                    "Objects: %s\nSpatial relations: %s\nRecovery language ID: %s\nRecovery language: %s",
+                    job["episode_index"], result["failure_reason_id"], result["confidence"], result["evidence"],
+                    json.dumps(result.get("objects", []), ensure_ascii=False),
+                    json.dumps(result.get("spatial_relations", []), ensure_ascii=False),
+                    result["recovery_language_id"], result["recovery_language"],
+                )
             except Exception as exc:
                 LOGGER.exception("Recovery VLM request failed; recording continues.")
                 event.update({"event": "inference_error", "error": f"{type(exc).__name__}: {exc}"})

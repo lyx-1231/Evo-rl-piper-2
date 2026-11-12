@@ -50,11 +50,11 @@ CPU 多帧推理耗时需要实测，示例的 600 秒是 HTTP 等待上限，�
 | --- | --- | --- |
 | A：VLAC 长期无进展或进展回退 | 夹爪尝试抓取后上升/退回，水壶仍在桌面原位置；或提起后滑落且仍直立 | `KETTLE_GRASP_FAILED` → `REGRASP_KETTLE_FROM_ABOVE` |
 | B：触发后观察到姿态异常 | 水壶明显侧倒、横躺或持续失去正常底部支撑 | `KETTLE_TIPPED_OVER` → `UPRIGHT_KETTLE_THEN_REGRASP` |
-| C：SAM2 判断放置偏移 | 放置/松爪已发生，水壶在盘外或偏离绿色盘子中心，图像与检测结果相互支持 | `KETTLE_PLACEMENT_MISALIGNED` → `REGRASP_KETTLE_AND_REPLACE_ON_PLATE` |
+| C：SAM2 判断放置偏移 | 图像确认水壶至少有一部分在绿色盘子上但没有居中；SAM2 结果可作为辅助证据 | `KETTLE_PLACEMENT_MISALIGNED` → `REGRASP_KETTLE_AND_REPLACE_ON_PLATE` |
 
 明确侧倒优先处理。场景 B 是已有触发后的视觉诊断分支，不新增姿态检测触发器。SAM2 的 `placement_tracking_lost` 表示定位丢失，不直接等同于放置偏移。尚未抓起不能仅因为水壶不在盘子上而诊断为放置偏移。
 
-静止水壶和停滞告警本身不足以断言空抓；图像平面的纵向变化也不能单独证明实际抬升。缺少抓取过程、遮挡、动作阶段不明时使用 `UNCERTAIN_FAILURE`。`NO_CLEAR_FAILURE` 需要正常进展或成功放置的正面证据，不能仅以“画面未变”或“未看到倾倒”为依据。这两种结果不输出恢复 language。上述规则用于约束模型诊断，实际准确率仍需人工核对。
+水壶只要仍由桌面支撑、没有任何部位在绿色盘子上，就按空抓失败处理，不要求证明之前是否尝试抓取。`NO_CLEAR_FAILURE` 仅用于明确看到水壶直立且居中放在绿色盘子上的画面；不能仅以“画面未变”、稳定或未看到倾倒为依据。只有完全看不清姿态、支撑或盘面接触关系时才使用 `UNCERTAIN_FAILURE`。上述规则用于约束模型诊断，实际准确率仍需人工核对。
 
 ## 固定英文指令
 
