@@ -6,7 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -157,7 +157,7 @@ class ValueDetectorTest(unittest.TestCase):
             for timestamp in range(25):
                 self.feed(timestamp)
             self.assertEqual(warning.call_count, 1)
-            self.assertIn("需要人工干预", warning.call_args.args[0])
+            self.assertIn("需要人工干预", warning.call_args.args[0] % warning.call_args.args[1:])
             for timestamp in range(25, 34):
                 self.feed(timestamp)
             self.assertEqual(warning.call_count, 1)
@@ -171,10 +171,50 @@ class ValueDetectorTest(unittest.TestCase):
             for timestamp in range(30):
                 self.feed(timestamp, value=99, goal="fail")
         output = "\n".join(logs.output)
-        self.assertIn("任务已完成", output)
-        self.assertIn("task_completed=True", output)
+        self.assertIn("疑似完成", output)
+        self.assertIn("尚未核验最终结果正确性", output)
+        self.assertNotIn("任务已完成", output)
+        self.assertNotIn("stage=", output)
+        self.assertFalse(self.detector._task_completed)
         self.assertNotIn("需要人工干预", output)
         self.assertNotIn("goal=", output)
+
+    def test_single_stage_does_not_accumulate_stage2_completion_values(self):
+        self.detector._placement = Mock()
+        for timestamp, value in enumerate((80, 30, 80, 30, 80)):
+            self.feed(timestamp, value=value)
+        self.detector._placement.trigger.assert_not_called()
+        self.assertFalse(self.detector._task_completed)
+
+    def test_single_stage_placement_waits_for_high_value_duration_and_samples(self):
+        self.detector._placement = Mock()
+        for timestamp in range(5):
+            self.feed(timestamp, value=99)
+        self.detector._placement.trigger.assert_not_called()
+        self.feed(5, value=99)
+        self.detector._placement.trigger.assert_called_once_with(5)
+
+        # A low observation breaks confirmation; earlier high samples cannot
+        # make the following high observations trigger verification early.
+        self.feed(6, value=30)
+        for timestamp in range(7, 10):
+            self.feed(timestamp, value=99)
+        self.detector._placement.trigger.assert_called_once_with(5)
+        self.feed(10, value=99)
+        self.assertEqual(self.detector._placement.trigger.call_args.args, (10,))
+
+    def test_single_stage_near_goal_plateau_still_publishes_stall_for_qwen(self):
+        self.detector._placement = Mock()
+        with patch(LOGGER + ".LOGGER.warning"):
+            for timestamp in range(25):
+                self.feed(timestamp, value=85)
+        self.detector._placement.trigger.assert_not_called()
+        events = self.detector.drain_intervention_events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["source"], "vlac")
+        self.assertEqual(events[0]["kind"], "stalled")
+        self.assertEqual(events[0]["timestamp"], 24)
+        self.assertIn("长期无明显进展", events[0]["reason"])
 
     def test_staged_completion_requires_latched_stage1(self):
         self.detector.config.staged_completion_enabled = True
@@ -358,6 +398,19 @@ class ValueDetectorTest(unittest.TestCase):
         with self.assertLogs(LOGGER, logging.WARNING):
             self.detector.poll_results(40)
         self.assertIsNone(self.detector._value_monitor.started)
+
+    def test_single_stage_cli_selection(self):
+        import draccus
+        from lerobot.scripts.lerobot_human_inloop_record import HumanInloopRecordConfig
+
+        cfg = draccus.parse(HumanInloopRecordConfig, args=[
+            "--robot.type=piper_follower", "--robot.port=FAKE",
+            "--teleop.type=piper_leader", "--teleop.port=FAKE",
+            "--dataset.repo_id=local/test", "--dataset.single_task=test",
+            "--vlac.enable=true", "--vlac.staged_completion_enabled=false",
+        ])
+        self.assertFalse(cfg.vlac.staged_completion_enabled)
+        self.assertFalse(VLACInterventionConfig().staged_completion_enabled)
 
     def test_new_cli_parameters_and_validation(self):
         import draccus

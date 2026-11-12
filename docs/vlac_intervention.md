@@ -15,6 +15,7 @@
 
 ```bash
   --vlac.enable=true \
+  --vlac.staged_completion_enabled=false \
   --vlac.python_executable="$HOME/miniconda3/envs/vlac/bin/python" \
   --vlac.vlac_root="$HOME/project/VLAC" \
   --vlac.model_path="$HOME/project/VLAC/models/VLAC" \
@@ -200,7 +201,17 @@ conda run -n vlac python tools/vlac_online_worker.py \
 
 ## 严格多阶段模式
 
-`vlac.staged_completion_enabled=false` 时保持原有单任务干预判断不变。
+使用同一个命令行开关选择任务阶段模式，默认是单阶段：
+
+- `--vlac.staged_completion_enabled=false`：单阶段，使用 `0f9edbd` 的 VLAC 停滞检测和
+  SAM2 放置复核启动规则。只有 value 的原始值和平滑值达到 `value_high_threshold`，
+  并满足 `value_high_confirm_s` 及 `value_confirm_samples`，进入 `likely_complete` 后才启动
+  SAM2 正式复核；`stage2_completion_*` 不参与单阶段判断。高 value 仅表示疑似完成，
+  不直接宣告任务成功。SAM2 距离阈值、持续确认、调整宽限和定位超时规则沿用原实现。
+- `--vlac.staged_completion_enabled=true`：多阶段，沿用下面的严格阶段顺序和判据。
+
+两种模式都保留现有的干预事件记录和 Qwen 失败原因、恢复 language 输出。
+阶段开关不替代时间、分数、距离等阈值配置；需要复现旧版行为时应使用相同参数。
 
 开启严格多阶段模式：
 

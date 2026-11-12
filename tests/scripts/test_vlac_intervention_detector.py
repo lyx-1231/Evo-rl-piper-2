@@ -259,7 +259,8 @@ class WindowDetectorTest(unittest.TestCase):
         self.detector.poll_results(timestamp if now is None else now)
 
     def alerts(self):
-        return [call for call in self.warning.call_args_list if "需要人工干预" in call.args[0]]
+        messages = [call.args[0] % call.args[1:] for call in self.warning.call_args_list]
+        return [message for message in messages if "需要人工干预" in message]
 
     def test_zero_between_negatives_does_not_erase_evidence(self):
         self.feed(-8, 1)
@@ -267,7 +268,7 @@ class WindowDetectorTest(unittest.TestCase):
         self.assertEqual(len(self.alerts()), 0)
         self.feed(-8, 3)
         self.assertEqual(len(self.alerts()), 1)
-        self.assertIn("窗口总分=-16.00", self.alerts()[0].args[1])
+        self.assertIn("窗口总分=-16.00", self.alerts()[0])
         self.assertEqual(self.detector._negative_streak, 1)
 
     def test_positive_progress_offsets_negative_evidence(self):

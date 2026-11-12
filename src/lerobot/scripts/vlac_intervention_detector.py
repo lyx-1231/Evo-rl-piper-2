@@ -79,7 +79,7 @@ class VLACInterventionConfig:
     staged_regression_delta: float = 0.15
     staged_regression_confirm_samples: int = 2
     staged_regression_confirm_s: float = 2.0
-    staged_completion_enabled: bool = False
+    staged_completion_enabled: bool = False  # CLI: false = single-stage, true = multi-stage.
     stage1_task: str | None = None
     stage1_reference_frames: int = 6
     stage1_reference_end_fraction: float = 0.68
@@ -608,207 +608,24 @@ class VLACInterventionDetector:
         if self.config.staged_completion_enabled:
             self._poll_staged_value(result, now)
             return
-        if self.config.staged_completion_enabled:
-            result_stage = int(result.get("completion_stage", 2))
-            stage1_latched = bool(
-                result.get("stage1_latched", self._stage1_latched)
-            )
-        else:
-            result_stage = 2
-            stage1_latched = True
-        if result_stage != self._completion_stage:
-            self._value_monitor.reset()
-            self._value_state = None
-            self._completion_stage = result_stage
-            if result_stage == 2:
-                self._stage2_started_at = float(result["timestamp"])
-                self._stage2_value_window.clear()
-        self._stage1_latched = (
-            stage1_latched and not self._stage1_timed_out
-        )
-        self._stage1_events = dict(
-            result.get("stage1_events", self._stage1_events)
-        )
-        result_timestamp = float(result["timestamp"])
-        if self.config.staged_completion_enabled and result_stage == 1:
-            step = result.get("stage1_step")
-            if (
-                isinstance(step, (int, float))
-                and not isinstance(step, bool)
-                and int(step) != self._stage1_step
-            ):
-                self._stage1_step = int(step)
-                self._stage1_step_started_at = result_timestamp
-            if self._stage1_started_at is None:
-                self._stage1_started_at = result_timestamp
-            if (
-                any(self._stage1_events.values())
-                and self._stage1_first_event_at is None
-            ):
-                self._stage1_first_event_at = result_timestamp
-            elif not any(self._stage1_events.values()):
-                self._stage1_first_event_at = None
 
-            final_probe_value = result.get("final_probe_value")
-            if (
-                isinstance(final_probe_value, (int, float))
-                and not isinstance(final_probe_value, bool)
-            ):
-                if final_probe_value >= self.config.skip_stage_value_threshold:
-                    self._skip_stage_probe_count += 1
-                    if self._skip_stage_probe_started_at is None:
-                        self._skip_stage_probe_started_at = result_timestamp
-                else:
-                    self._skip_stage_probe_count = 0
-                    self._skip_stage_probe_started_at = None
-
-            if (
-                self._skip_stage_probe_count
-                >= self.config.skip_stage_confirm_samples
-                and self._skip_stage_probe_started_at is not None
-                and result_timestamp - self._skip_stage_probe_started_at
-                >= self.config.skip_stage_confirm_s
-                and (
-                    (
-                        not self.config.stage1_stepwise_enabled
-                        and self._stage1_started_at is not None
-                        and result_timestamp - self._stage1_started_at
-                        >= self.config.skip_stage_confirm_s
-                    )
-                    or (
-                        self.config.stage1_stepwise_enabled
-                        and self._stage1_step_started_at is not None
-                        and result_timestamp - self._stage1_step_started_at
-                        >= self.config.skip_stage_confirm_s
-                    )
-                )
-            ):
-                self._alert(
-                    "stage_skipped",
-                    "Stage 1 尚未完成，但最终杯子状态持续接近完成；"
-                    "疑似跳过倒水阶段，需要人工干预。",
-                    now,
-                )
-
-            stage1_timed_out = False
-            if (
-                self.config.stage1_stepwise_enabled
-                and self._stage1_step_started_at is not None
-            ):
-                stage1_timed_out = (
-                    result_timestamp - self._stage1_step_started_at
-                    >= self.config.stage1_step_timeout_s
-                )
-            elif not self.config.stage1_stepwise_enabled:
-                stage1_timed_out = (
-                    self._stage1_started_at is not None
-                    and result_timestamp - self._stage1_started_at
-                    >= self.config.stage1_timeout_s
-                )
-            if stage1_timed_out:
-                if self.config.stage1_timeout_rejects_latch:
-                    self._stage1_timed_out = True
-                    self._stage1_latched = False
-                if not self._stage1_timed_out or self._alert_times.get(
-                    "stage1_timeout", float("-inf")
-                ) <= now - self.config.alert_cooldown_s:
-                    self._alert(
-                        (
-                            "stage1_step_timeout"
-                            if self.config.stage1_stepwise_enabled
-                            else "stage1_timeout"
-                        ),
-                        (
-                            f"Stage 1 第 {self._stage1_step} 步持续未完成，"
-                            if self.config.stage1_stepwise_enabled
-                            else "Stage 1 倒水过程持续未完成，"
-                        )
-                        + "需要人工干预。",
-                        now,
-                    )
+        # Single-stage detection follows 0f9edbd. Stage completion criteria must
+        # stay in the staged branch; only likely_complete can trigger SAM2 here.
         decision = self._value_monitor.update(result)
         if decision.state == "ignored":
             return
         if decision.state == "unknown":
             self._warn("VLAC 无法解析 value，清除证据并重新观察。", now)
         if self.config.log_scores:
-            LOGGER.info("VLAC value=%s, smooth_value=%s, state=%s, stage=%s, "
-                        "stage1_step=%s, stage1_latched=%s, stage1_events=%s, "
-                        "age=%.2fs, infer=%.2fs",
+            LOGGER.info("VLAC value=%s, smooth_value=%s, state=%s, age=%.2fs, infer=%.2fs",
                         result.get("value"), decision.value, decision.state,
-                        result_stage, result.get("stage1_step"),
-                        self._stage1_latched, self._stage1_events,
                         age, result.get("inference_s", 0.0))
-        raw_stage2_value = result.get("value")
-        if (
-            result_stage == 2
-            and self._stage1_latched
-            and isinstance(raw_stage2_value, (int, float))
-            and not isinstance(raw_stage2_value, bool)
-            and raw_stage2_value >= self.config.stage2_completion_threshold
-        ):
-            self._stage2_value_window.append(float(raw_stage2_value))
-
-        stage2_value_complete = (
-            result_stage == 2
-            and self._stage1_latched
-            and sum(
-                value >= self.config.stage2_completion_threshold
-                for value in self._stage2_value_window
-            )
-            >= self.config.stage2_completion_samples
-        )
-        if (
-            result_stage == 2
-            and self._stage1_latched
-            and (stage2_value_complete or decision.state == "likely_complete")
-        ):
-            if not self._task_completed:
-                LOGGER.info(
-                    "任务已完成：Stage 1 已锁存且 Stage 2 value "
-                    "持续较高，task_completed=True。"
-                )
-            self._task_completed = True
-        elif decision.state == "likely_complete" and result_stage == 2:
-            if not self._stage1_latched:
-                if self._value_state != "missing_stage1":
-                    LOGGER.warning(
-                        "检测到最终状态，但 Stage 1 倒水过程尚未锁存；"
-                        "task_completed 保持为 False。"
-                    )
-                self._value_state = "missing_stage1"
-                return
-        elif decision.state == "likely_complete" and self._value_state != "likely_complete":
-            LOGGER.info("VLAC：Stage 1 value 持续较高，但最终任务尚未完成。")
-        if (
-            (
-                decision.state == "likely_complete"
-                or stage2_value_complete
-            )
-            and result_stage == 2
-            and self._stage1_latched
-            and self._placement is not None
-        ):
+        if decision.state == "likely_complete" and self._value_state != "likely_complete":
+            LOGGER.info("VLAC：value 持续较高，疑似完成；暂停停滞提示并继续观察，尚未核验最终结果正确性。")
+        if decision.state == "likely_complete" and self._placement is not None:
             self._placement.trigger(now)
-        if (
-            self.config.staged_completion_enabled
-            and result_stage == 2
-            and self._stage2_started_at is not None
-            and result_timestamp - self._stage2_started_at
-            >= self.config.stage2_timeout_s
-            and not self._task_completed
-        ):
-            self._alert(
-                "stage2_timeout",
-                "Stage 1 已完成，但 Stage 2 持续未完成，需要人工干预。",
-                now,
-            )
         self._value_state = decision.state
         for kind, reason in decision.reasons:
-            if self.config.staged_completion_enabled and kind == "stalled":
-                # Staged mode uses explicit Stage 1 and Stage 2 timeouts instead
-                # of the generic value-plateau warning.
-                continue
             if now - self._alert_times.get(kind, float("-inf")) >= self.config.alert_cooldown_s:
                 self._alert_times[kind] = now
                 self._queue_intervention("vlac", kind, reason, now)
