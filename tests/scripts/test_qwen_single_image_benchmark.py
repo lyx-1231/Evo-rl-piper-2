@@ -59,10 +59,15 @@ class SingleImageBenchmarkTests(unittest.TestCase):
             "sam2_placement_misaligned",
             "",
         )
-        self.assertIn("倒置（底朝上）、侧倒或横躺", prompt)
+        self.assertIn("完全翻倒或横躺", prompt)
+        self.assertIn("由桌面或绿色盘面支撑", prompt)
+        self.assertIn("水壶不会出现底部朝上的姿态", prompt)
+        self.assertIn("被夹爪夹持时的倾斜", prompt)
+        self.assertIn("不能同时确认“完全翻倒/横躺”和“由桌面/盘面支撑”", prompt)
+        self.assertNotIn("倒置（底朝上）、侧倒或横躺", prompt)
         self.assertIn("没有任何部位放置在绿色盘子上", prompt)
         self.assertIn("只要当前图像确认水壶至少有一部分已经放在绿色盘子上", prompt)
-        self.assertIn("SAM2 触发信息是辅助证据，不是选择本类的额外前提", prompt)
+        self.assertIn("如果外部 SAM2 已报告放置偏移", prompt)
         self.assertIn("即使同时还有一部分接触桌面", prompt)
         self.assertIn("只有确认水壶没有任何部位在盘子上，才按第 2 类", prompt)
         self.assertIn("明确看到水壶直立且已经居中放在绿色盘子上", prompt)

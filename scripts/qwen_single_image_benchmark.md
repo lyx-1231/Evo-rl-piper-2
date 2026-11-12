@@ -10,7 +10,7 @@
 cd "$HOME/project/Evo-RL"
 
 conda run --no-capture-output -n qwenvl python scripts/qwen_single_image_benchmark.py \
-  --image /home/zhiyu/project/Evo-RL/head-image-test/6.png \
+  --image /home/zhiyu/project/Evo-RL/head-image-test/m1.png \
   --device-map cuda:0 \
   --max-image-side 640 \
   --max-new-tokens 512 \
