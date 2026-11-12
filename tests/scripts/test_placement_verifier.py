@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -193,6 +194,38 @@ class PlacementVLACIntegrationTest(unittest.TestCase):
         with patch("lerobot.scripts.vlac_intervention_detector.LOGGER.error"):
             self.detector.update({"head": np.zeros((8, 10, 3), np.uint8)}, policy_active=True)
         self.detector._placement.update.assert_called_once()
+
+    def test_repeated_sam2_failure_alerts_are_forwarded_to_recovery_vlm(self):
+        class FakePlacement:
+            def __init__(self):
+                self.monitor = SimpleNamespace(state="verifying")
+
+            def update(self, frame, now):
+                self.monitor.state = "fail"
+
+        self.detector._placement = FakePlacement()
+        frame = np.zeros((8, 10, 3), np.uint8)
+
+        self.detector.update({"head": frame}, policy_active=False)
+        first = self.detector.drain_intervention_events()
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0]["source"], "sam2")
+        self.assertEqual(first[0]["kind"], "placement_misaligned")
+
+        self.detector.update({"head": frame}, policy_active=False)
+        self.assertEqual(self.detector.drain_intervention_events(), [])
+
+        self.detector.update(
+            {"head": frame},
+            policy_active=False,
+        )
+        # Advance the detector's clock past the placement alert cooldown without
+        # changing the state, matching PlacementVerifier's repeated warning path.
+        self.detector._alert_times["sam2:placement_misaligned"] = 0
+        self.detector.update({"head": frame}, policy_active=False)
+        repeated = self.detector.drain_intervention_events()
+        self.assertEqual(len(repeated), 1)
+        self.assertEqual(repeated[0]["kind"], "placement_misaligned")
 
     def test_placement_cli_parameters_parse(self):
         import draccus

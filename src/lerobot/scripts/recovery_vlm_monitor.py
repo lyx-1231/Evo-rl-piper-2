@@ -1,4 +1,4 @@
-"""Event-triggered HTTP client for a separate Qwen3-VL recovery diagnosis service."""
+"""Event-triggered recovery diagnosis using Qwen service or DeepSeek API."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import logging
+import os
 import queue
 import re
 import threading
@@ -20,6 +21,8 @@ from urllib.parse import urljoin, urlsplit
 
 import numpy as np
 
+from lerobot.utils.recovery_language import RECOVERY_LANGUAGES, REASON_TO_LANGUAGE
+
 LOGGER = logging.getLogger(__name__)
 
 FAILURE_REASONS = {
@@ -29,26 +32,18 @@ FAILURE_REASONS = {
     "NO_CLEAR_FAILURE",
     "UNCERTAIN_FAILURE",
 }
-RECOVERY_LANGUAGES = {
-    "REGRASP_KETTLE_FROM_ABOVE": (
-        "Move the gripper above the kettle, align it with the kettle, and grasp the kettle again."
-    ),
-    "UPRIGHT_KETTLE_THEN_REGRASP": "Upright the kettle first, then grasp the kettle again.",
-    "REGRASP_KETTLE_AND_REPLACE_ON_PLATE": (
-        "Regrasp the kettle, align it with the green plate, and place it at the center of the green plate."
-    ),
-}
-REASON_TO_LANGUAGE = {
-    "KETTLE_GRASP_FAILED": "REGRASP_KETTLE_FROM_ABOVE",
-    "KETTLE_TIPPED_OVER": "UPRIGHT_KETTLE_THEN_REGRASP",
-    "KETTLE_PLACEMENT_MISALIGNED": "REGRASP_KETTLE_AND_REPLACE_ON_PLATE",
-}
-
-
 @dataclass
 class RecoveryVLMConfig:
     enable: bool = False
+    # Select the backend without changing the detector/recording pipeline.
+    # ``qwen`` uses the existing local HTTP service; ``deepseek`` calls the
+    # OpenAI-compatible DeepSeek API directly from the rollout process.
+    provider: str = "qwen"
     service_url: str = "http://127.0.0.1:8765/predict"
+    base_url: str = "https://api.deepseek.com/v1"
+    model: str = "deepseek-flash"
+    thinking: str = "disabled"
+    api_key: str = field(default_factory=lambda: os.environ.get("DEEPSEEK_API_KEY", ""))
     request_timeout_s: float = 90.0
     camera_keys: list[str] = field(default_factory=lambda: ["head"])
     # Legacy CLI options retained for compatibility; inference always uses one trigger frame.
@@ -61,13 +56,28 @@ class RecoveryVLMConfig:
     output_path: str | None = None
 
     def __post_init__(self) -> None:
+        if self.provider not in {"qwen", "deepseek"}:
+            raise ValueError("recovery_vlm.provider must be 'qwen' or 'deepseek'.")
         if self.camera_keys != ["head"]:
             raise ValueError("recovery_vlm.camera_keys must be exactly ['head'].")
         if self.recovery_languages != list(RECOVERY_LANGUAGES.values()):
             raise ValueError("recovery_vlm.recovery_languages is fixed and cannot be customized.")
-        parsed_url = urlsplit(self.service_url)
-        if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
-            raise ValueError("recovery_vlm.service_url must be an http(s) URL.")
+        if self.provider == "qwen":
+            parsed_url = urlsplit(self.service_url)
+            if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+                raise ValueError("recovery_vlm.service_url must be an http(s) URL.")
+        else:
+            parsed_url = urlsplit(self.base_url)
+            if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+                raise ValueError("recovery_vlm.base_url must be an http(s) URL.")
+            if not isinstance(self.model, str) or not self.model.strip():
+                raise ValueError("recovery_vlm.model must be a non-empty string.")
+            if self.thinking not in {"disabled", "enabled"}:
+                raise ValueError("recovery_vlm.thinking must be 'disabled' or 'enabled'.")
+            if not isinstance(self.api_key, str) or not self.api_key.strip():
+                raise ValueError(
+                    "recovery_vlm.api_key is required for DeepSeek; set DEEPSEEK_API_KEY."
+                )
         if self.request_timeout_s <= 0 or not np.isfinite(self.request_timeout_s):
             raise ValueError("recovery_vlm.request_timeout_s must be positive and finite.")
         if self.sample_interval_s <= 0 or not np.isfinite(self.sample_interval_s):
@@ -98,27 +108,27 @@ def parse_vlm_json(text: str) -> dict[str, Any]:
             result = parsed
             break
     if result is None:
-        raise ValueError("Qwen response did not contain a JSON object.")
+        raise ValueError("VLM response did not contain a JSON object.")
 
     detected = result.get("failure_detected")
     reason_id = result.get("failure_reason_id")
     language_id = result.get("recovery_language_id")
     if not isinstance(detected, bool) or reason_id not in FAILURE_REASONS:
-        raise ValueError("Qwen returned invalid failure fields.")
+        raise ValueError("VLM returned invalid failure fields.")
     if detected:
         if reason_id not in REASON_TO_LANGUAGE:
             raise ValueError("Detected failures must use a concrete failure reason.")
         if language_id != REASON_TO_LANGUAGE[reason_id]:
-            raise ValueError("Qwen recovery language does not match the failure reason.")
+            raise ValueError("VLM recovery language does not match the failure reason.")
     elif reason_id not in {"NO_CLEAR_FAILURE", "UNCERTAIN_FAILURE"} or language_id is not None:
         raise ValueError("Non-failure responses must use NO_CLEAR_FAILURE/UNCERTAIN_FAILURE and null language.")
 
     confidence = result.get("confidence")
     evidence = result.get("evidence", "")
     if not isinstance(confidence, (int, float)) or isinstance(confidence, bool) or not 0 <= confidence <= 1:
-        raise ValueError("Qwen confidence must be in [0, 1].")
+        raise ValueError("VLM confidence must be in [0, 1].")
     if not isinstance(evidence, str):
-        raise ValueError("Qwen evidence must be a string.")
+        raise ValueError("VLM evidence must be a string.")
     # Keep rollout validation identical to scripts/qwen_single_image_benchmark.py:
     # every accepted response must include the scene observations requested by the prompt.
     objects = result.get("objects")
@@ -128,9 +138,9 @@ def parse_vlm_json(text: str) -> dict[str, Any]:
         or any(not isinstance(obj.get(key), str) for key in ("name", "location", "state"))
         for obj in objects
     ):
-        raise ValueError("Qwen objects must contain name/location/state strings.")
+        raise ValueError("VLM objects must contain name/location/state strings.")
     if not isinstance(relations, list) or any(not isinstance(item, str) for item in relations):
-        raise ValueError("Qwen spatial_relations must be a list of strings.")
+        raise ValueError("VLM spatial_relations must be a list of strings.")
     return {
         "objects": objects,
         "spatial_relations": relations,
@@ -161,23 +171,35 @@ class RecoveryVLMMonitor:
         self._active = False
         self._sample_count = 0
         self._write_lock = threading.Lock()
+        self._latest_label: dict[str, str] | None = None
         self.run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
     def start(self) -> None:
-        health_url = urljoin(self.config.service_url, "/health")
-        try:
-            with urllib.request.urlopen(health_url, timeout=min(3.0, self.config.request_timeout_s)) as response:
-                health = json.loads(response.read().decode("utf-8"))
-            if not isinstance(health, dict) or health.get("status") != "ok":
-                raise RuntimeError(f"Unexpected service health response: {health!r}")
-            LOGGER.info("Qwen recovery service is ready at %s (%s)", health_url, health.get("model", "unknown"))
-        except Exception as exc:
-            LOGGER.warning("Qwen recovery service health check failed; recording continues: %s", exc)
-        self._thread = threading.Thread(target=self._run_worker, name="recovery-vlm-http", daemon=True)
+        if self.config.provider == "qwen":
+            health_url = urljoin(self.config.service_url, "/health")
+            try:
+                with urllib.request.urlopen(health_url, timeout=min(3.0, self.config.request_timeout_s)) as response:
+                    health = json.loads(response.read().decode("utf-8"))
+                if not isinstance(health, dict) or health.get("status") != "ok":
+                    raise RuntimeError(f"Unexpected service health response: {health!r}")
+                LOGGER.debug("Qwen recovery service is ready at %s (%s)", health_url, health.get("model", "unknown"))
+            except Exception as exc:
+                LOGGER.debug("Qwen recovery service health check failed; recording continues: %s", exc)
+        else:
+            LOGGER.debug(
+                "DeepSeek recovery API configured at %s (model=%s, thinking=%s)",
+                self.config.base_url,
+                self.config.model,
+                self.config.thinking,
+            )
+        self._thread = threading.Thread(
+            target=self._run_worker, name=f"recovery-vlm-{self.config.provider}", daemon=True
+        )
         self._thread.start()
-        LOGGER.info(
-            "Event-triggered Recovery VLM ready: single current head image, max_new_tokens=%s events=%s",
-            self.config.max_new_tokens, self.output_path,
+        LOGGER.debug(
+            "Event-triggered Recovery VLM ready: provider=%s, single current head image, "
+            "max_new_tokens=%s events=%s",
+            self.config.provider, self.config.max_new_tokens, self.output_path,
         )
 
     def begin_episode(self, episode_index: int) -> None:
@@ -186,6 +208,13 @@ class RecoveryVLMMonitor:
         self._episode_started_t = time.monotonic()
         self._active = True
         self._sample_count = 0
+        with self._write_lock:
+            self._latest_label = None
+
+    def get_latest_recovery_label(self) -> dict[str, str] | None:
+        """Return the latest usable three-class diagnosis for the current episode."""
+        with self._write_lock:
+            return None if self._latest_label is None else dict(self._latest_label)
 
     def end_episode(self) -> None:
         self._active = False
@@ -223,12 +252,13 @@ class RecoveryVLMMonitor:
             return
         frame = observation.get("head")
         if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[-1] != 3 or frame.dtype != np.uint8:
-            LOGGER.warning("Recovery VLM skipped frame: missing valid head RGB observation.")
+            LOGGER.debug("Recovery VLM skipped frame: missing valid head RGB observation.")
             if trigger_events:
                 try:
                     self._emit({
                         "event": "inference_skipped",
                         "run_id": self.run_id,
+                        "provider": self.config.provider,
                         "episode_index": self._episode_index,
                         "attempt_index": self._attempt_index,
                         "sample_index": self._sample_count,
@@ -270,7 +300,7 @@ class RecoveryVLMMonitor:
             # request to finish within their configured HTTP timeout.
             self._thread.join(timeout=2 * self.config.request_timeout_s + 2.0)
             if self._thread.is_alive():
-                LOGGER.warning("Recovery VLM HTTP worker is still finishing a request; recording shutdown continues.")
+                LOGGER.debug("Recovery VLM HTTP worker is still finishing a request; recording shutdown continues.")
 
     def _emit_intervention_detected(
         self,
@@ -281,7 +311,7 @@ class RecoveryVLMMonitor:
         sample_index: int,
         elapsed_s: float,
     ) -> None:
-        """Persist the detector decision before waiting for slow Qwen inference."""
+        """Persist the detector decision before waiting for provider inference."""
         detected_at = detector_event.get("timestamp_utc")
         if not isinstance(detected_at, str) or not detected_at:
             detected_at = datetime.now(timezone.utc).isoformat()
@@ -293,6 +323,7 @@ class RecoveryVLMMonitor:
         event = {
             "event": "intervention_detected",
             "run_id": self.run_id,
+            "provider": self.config.provider,
             "episode_index": episode_index,
             "attempt_index": attempt_index,
             "sample_index": sample_index,
@@ -304,17 +335,21 @@ class RecoveryVLMMonitor:
             "detector_reason": reason,
             "detector_log": detector_log,
             "detector_event": detector_event,
+            "head_frame_captured": True,
+            "inference_queued": True,
         }
         try:
             self._emit(event)
         except Exception:
             LOGGER.exception("Recovery VLM could not write detector event; recording continues.")
-        LOGGER.warning(
-            "Recovery VLM trigger episode=%s source=%s kind=%s: %s",
+        LOGGER.debug(
+            "Recovery VLM trigger episode=%s source=%s kind=%s: %s; "
+            "head frame frozen and %s inference queued",
             episode_index,
             source,
             detector_event.get("kind", "unknown"),
             detector_log,
+            self.config.provider,
         )
 
     def _encode_image(self, frame: np.ndarray) -> str:
@@ -324,7 +359,92 @@ class RecoveryVLMMonitor:
         Image.fromarray(frame).save(buffer, format="JPEG", quality=self.config.jpeg_quality)
         return base64.b64encode(buffer.getvalue()).decode("ascii")
 
-    def _infer(self, job: dict[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    def _detector_prompt_trigger(trigger_events: list[dict[str, Any]]) -> str:
+        """Map detector metadata to the shared single-image prompt context."""
+        for event in trigger_events:
+            source = str(event.get("source", "")).lower()
+            kind = str(event.get("kind", "")).lower()
+            if source in {"sam2", "placement"} and kind == "placement_misaligned":
+                return "sam2_placement_misaligned"
+        for event in trigger_events:
+            source = str(event.get("source", "")).lower()
+            kind = str(event.get("kind", "")).lower()
+            if source == "sam2" and kind == "placement_tracking_lost":
+                return "sam2_tracking_lost"
+            if source == "vlac" and kind in {"value_stalled", "negative_progress", "stall"}:
+                return "vlac_stalled"
+        return "none"
+
+    @staticmethod
+    def _has_sam2_placement_misalignment(job: dict[str, Any]) -> bool:
+        return RecoveryVLMMonitor._detector_prompt_trigger(job["trigger_events"]) == "sam2_placement_misaligned"
+
+    def _apply_detector_constraints(self, job: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+        """Make authoritative geometric detector decisions override VLM ambiguity."""
+        if not self._has_sam2_placement_misalignment(job):
+            return result
+
+        constrained = dict(result)
+        constrained["failure_detected"] = True
+        constrained["failure_reason_id"] = "KETTLE_PLACEMENT_MISALIGNED"
+        constrained["recovery_language_id"] = "REGRASP_KETTLE_AND_REPLACE_ON_PLATE"
+        constrained["recovery_language"] = RECOVERY_LANGUAGES[constrained["recovery_language_id"]]
+        constrained["detector_override"] = "sam2_placement_misaligned"
+        constrained["vlm_failure_reason_id"] = result.get("failure_reason_id")
+        constrained["vlm_recovery_language_id"] = result.get("recovery_language_id")
+        constrained["evidence"] = (
+            "SAM2 已检测到水壶放置偏移超过允许范围；按放置几何验证结果判定为水壶未放在绿色盘子中心，"
+            "需要重新抓取并放回绿色盘子中心。"
+        )
+        return constrained
+
+    def _build_single_image_prompt(self, trigger: str = "none") -> str:
+        """Load the benchmark prompt so rollout and standalone tests cannot diverge."""
+        try:
+            from recovery_vlm_single_image import build_prompt
+        except ModuleNotFoundError:
+            shared_scripts = Path(__file__).resolve().parents[3] / "scripts"
+            if str(shared_scripts) not in __import__("sys").path:
+                __import__("sys").path.insert(0, str(shared_scripts))
+            try:
+                from recovery_vlm_single_image import build_prompt
+            except ModuleNotFoundError as exc:
+                raise RuntimeError(
+                    f"Could not import the shared recovery prompt from {shared_scripts}"
+                ) from exc
+        return build_prompt(self.task, trigger, "")
+
+    @staticmethod
+    def _extract_deepseek_content(response_json: dict[str, Any]) -> str:
+        try:
+            message = response_json["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ValueError("DeepSeek response does not contain choices[0].message") from exc
+        if not isinstance(message, dict):
+            raise ValueError("DeepSeek response message is not an object")
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            return content
+        if isinstance(content, list):
+            parts = [
+                block.get("text", "")
+                for block in content
+                if isinstance(block, dict) and isinstance(block.get("text", ""), str)
+            ]
+            joined = "".join(parts)
+            if joined.strip():
+                return joined
+        reasoning = message.get("reasoning_content")
+        if isinstance(reasoning, str) and reasoning.strip():
+            return reasoning
+        finish_reason = None
+        choices = response_json.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            finish_reason = choices[0].get("finish_reason")
+        raise ValueError(f"DeepSeek response content is empty (finish_reason={finish_reason!r})")
+
+    def _infer_qwen(self, job: dict[str, Any]) -> dict[str, Any]:
         payload = {
             "task": self.task,
             "max_new_tokens": self.config.max_new_tokens,
@@ -354,6 +474,110 @@ class RecoveryVLMMonitor:
             result["server_inference_s"] = float(response_json["server_inference_s"])
         return result
 
+    def _infer_deepseek(self, job: dict[str, Any]) -> dict[str, Any]:
+        frame = job["frames"][0]["frame"]
+        image_data_url = f"data:image/jpeg;base64,{self._encode_image(frame)}"
+        prompt = self._build_single_image_prompt(
+            self._detector_prompt_trigger(job["trigger_events"])
+        )
+
+        def call(text_prompt: str) -> tuple[str, dict[str, Any]]:
+            payload = {
+                "model": self.config.model,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": text_prompt},
+                        {"type": "image_url", "image_url": {"url": image_data_url}},
+                    ],
+                }],
+                "temperature": 0,
+                "max_tokens": self.config.max_new_tokens,
+                "thinking": {"type": self.config.thinking},
+                "response_format": {"type": "json_object"},
+                "stream": False,
+            }
+            request = urllib.request.Request(
+                self.config.base_url.rstrip("/") + "/chat/completions",
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {self.config.api_key}",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                method="POST",
+            )
+            started = time.monotonic()
+            try:
+                with urllib.request.urlopen(request, timeout=self.config.request_timeout_s) as response:
+                    body = response.read(16 * 1024 * 1024 + 1)
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")[:2000]
+                raise RuntimeError(f"DeepSeek API returned HTTP {exc.code}: {detail}") from exc
+            except urllib.error.URLError as exc:
+                raise RuntimeError(f"DeepSeek API request failed: {exc.reason}") from exc
+            if len(body) > 16 * 1024 * 1024:
+                raise ValueError("DeepSeek API response exceeds 16 MiB")
+            response_json = json.loads(body.decode("utf-8"))
+            if not isinstance(response_json, dict):
+                raise ValueError("DeepSeek API response must be a JSON object")
+            metadata = {
+                "api_response_id": response_json.get("id"),
+                "api_model": response_json.get("model"),
+                "usage": response_json.get("usage"),
+                "finish_reason": (
+                    response_json.get("choices", [{}])[0].get("finish_reason")
+                    if isinstance(response_json.get("choices"), list) and response_json.get("choices")
+                    else None
+                ),
+                "request_s": round(time.monotonic() - started, 3),
+            }
+            try:
+                raw_text = self._extract_deepseek_content(response_json)
+            except ValueError as exc:
+                # Keep the response metadata and let the structured-output
+                # retry handle provider responses with an empty content field.
+                metadata["content_error"] = str(exc)
+                raw_text = ""
+            metadata["raw_response"] = raw_text
+            return raw_text, metadata
+
+        raw_text, metadata = call(prompt)
+        try:
+            result = parse_vlm_json(raw_text)
+        except Exception as first_exc:
+            retry_prompt = (
+                prompt
+                + "\n\n这是结构化输出重试。只输出一个完整、合法、单层 JSON 对象，"
+                "不要输出分析过程、Markdown、代码围栏或任何 JSON 之外的文字。"
+            )
+            try:
+                retry_text, retry_metadata = call(retry_prompt)
+                result = parse_vlm_json(retry_text)
+                retry_metadata["retry_after_parse_error"] = True
+                retry_metadata["first_attempt"] = {
+                    "raw_response": metadata.get("raw_response"),
+                    "finish_reason": metadata.get("finish_reason"),
+                    "request_s": metadata.get("request_s"),
+                }
+                retry_metadata["request_s"] = round(
+                    float(metadata.get("request_s", 0)) + float(retry_metadata.get("request_s", 0)), 3
+                )
+                metadata = retry_metadata
+            except Exception as retry_exc:
+                raise ValueError(
+                    f"DeepSeek diagnosis parse failed: first attempt: {first_exc}; "
+                    f"retry: {retry_exc}"
+                ) from retry_exc
+        result.update({key: value for key, value in metadata.items() if key != "raw_response"})
+        result["raw_response"] = metadata.get("raw_response")
+        return result
+
+    def _infer(self, job: dict[str, Any]) -> dict[str, Any]:
+        if self.config.provider == "deepseek":
+            return self._infer_deepseek(job)
+        return self._infer_qwen(job)
+
     def _run_worker(self) -> None:
         while not self._stop.is_set() or not self._jobs.empty():
             try:
@@ -363,6 +587,7 @@ class RecoveryVLMMonitor:
             started_t = time.monotonic()
             event = {
                 "event": "prediction", "run_id": self.run_id,
+                "provider": self.config.provider,
                 "episode_index": job["episode_index"], "attempt_index": job["attempt_index"],
                 "sample_index": job["sample_index"], "elapsed_s": round(job["elapsed_s"], 3),
                 "trigger_events": job["trigger_events"],
@@ -372,17 +597,25 @@ class RecoveryVLMMonitor:
                 "timestamp_utc": datetime.now(timezone.utc).isoformat(), "inference_s": None,
             }
             try:
-                result = self._infer(job)
+                result = self._apply_detector_constraints(job, self._infer(job))
                 event.update(result)
                 event["inference_s"] = round(time.monotonic() - started_t, 3)
+                recovery_language_id = result.get("recovery_language_id")
+                if recovery_language_id in RECOVERY_LANGUAGES:
+                    with self._write_lock:
+                        self._latest_label = {
+                            "failure_reason_id": str(result.get("failure_reason_id", "")),
+                            "recovery_language_id": recovery_language_id,
+                            "recovery_language": RECOVERY_LANGUAGES[recovery_language_id],
+                            "provider": self.config.provider,
+                        }
                 log_result = LOGGER.warning if result["failure_detected"] else LOGGER.info
                 log_result(
-                    "Recovery VLM episode=%s: reason=%s confidence=%.2f evidence=%s\n"
-                    "Objects: %s\nSpatial relations: %s\nRecovery language ID: %s\nRecovery language: %s",
-                    job["episode_index"], result["failure_reason_id"], result["confidence"], result["evidence"],
-                    json.dumps(result.get("objects", []), ensure_ascii=False),
-                    json.dumps(result.get("spatial_relations", []), ensure_ascii=False),
-                    result["recovery_language_id"], result["recovery_language"],
+                    "Recovery VLM episode=%s provider=%s: judgment=%s, recovery_id=%s, "
+                    "evidence=%s",
+                    job["episode_index"], self.config.provider,
+                    result["failure_reason_id"], result["recovery_language_id"],
+                    str(result["evidence"]).replace("\n", " "),
                 )
             except Exception as exc:
                 LOGGER.exception("Recovery VLM request failed; recording continues.")

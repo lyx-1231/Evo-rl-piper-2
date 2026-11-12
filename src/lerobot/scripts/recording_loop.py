@@ -15,8 +15,10 @@
 """Core recording loop used by `lerobot_record.py`."""
 
 import logging
+import json
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, TypeVar
 
 import numpy as np
@@ -47,6 +49,7 @@ from lerobot.teleoperators import Teleoperator, koch_leader, omx_leader, so_lead
 from lerobot.teleoperators.keyboard.teleop_keyboard import KeyboardTeleop
 from lerobot.utils.constants import ACTION, OBS_STR
 from lerobot.utils.recording_annotations import resolve_collector_policy_id
+from lerobot.utils.recovery_language import RECOVERY_LANGUAGES, build_recovery_task
 from lerobot.utils.robot_utils import precise_sleep
 from lerobot.utils.utils import get_safe_torch_device
 from lerobot.utils.visualization_utils import log_rerun_data
@@ -114,6 +117,9 @@ def record_loop(
     acp_inference: ACPInferenceConfig | None = None,
     vlac_detector: Any | None = None,
     recovery_vlm_monitor: Any | None = None,
+    recovery_language_labeling_enabled: bool = False,
+    recovery_language_labeling_source: str = "human",
+    recovery_language_labeling_output_path: str = "./outputs/recovery_human_labels.jsonl",
     communication_retry_timeout_s: float = 2.0,
     communication_retry_interval_s: float = 0.1,
 ):
@@ -163,6 +169,75 @@ def record_loop(
     intervention_state = INTERVENTION_STATE_POLICY
     last_teleop_action: RobotAction | None = None
     teleop_fallback_warned = False
+    recovery_intervention_start: int | None = None
+    recovery_intervention_id = 0
+    selected_recovery_label: dict[str, Any] | None = None
+
+    def append_recovery_label_log(
+        *,
+        start_frame: int,
+        end_frame: int,
+        label: dict[str, Any] | None,
+        status: str,
+    ) -> None:
+        if not recovery_language_labeling_enabled:
+            return
+        payload = {
+            "event": "recovery_language_label",
+            "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "episode_index": (
+                int(dataset.episode_buffer["episode_index"])
+                if dataset is not None and dataset.episode_buffer is not None
+                else None
+            ),
+            "intervention_id": recovery_intervention_id,
+            "start_frame": start_frame,
+            "end_frame": end_frame,
+            "label_source": recovery_language_labeling_source,
+            "status": status,
+            "choice": label.get("choice") if label else None,
+            "failure_reason_id": label.get("failure_reason_id") if label else None,
+            "recovery_language_id": label.get("recovery_language_id") if label else None,
+            "recovery_language": label.get("recovery_language") if label else None,
+            "task": (
+                build_recovery_task(single_task, label["recovery_language_id"])
+                if label and single_task and label.get("recovery_language_id") in RECOVERY_LANGUAGES
+                else single_task
+            ),
+            "vlm_provider": label.get("provider") if label else None,
+        }
+        output_path = Path(recovery_language_labeling_output_path).expanduser()
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with output_path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            stream.flush()
+
+    def finalize_recovery_intervention(end_frame: int, *, status: str) -> None:
+        nonlocal recovery_intervention_start, selected_recovery_label, recovery_intervention_id
+        if recovery_intervention_start is None:
+            return
+        label = selected_recovery_label
+        if dataset is not None and label is not None:
+            recovery_task = build_recovery_task(single_task or "", label["recovery_language_id"])
+            for frame_index in range(recovery_intervention_start, end_frame):
+                dataset.episode_buffer["task"][frame_index] = recovery_task
+                if "complementary_info.recovery_language_id" in dataset.features:
+                    dataset.episode_buffer["complementary_info.recovery_language_id"][frame_index] = label[
+                        "recovery_language_id"
+                    ]
+                if "complementary_info.recovery_language" in dataset.features:
+                    dataset.episode_buffer["complementary_info.recovery_language"][frame_index] = label[
+                        "recovery_language"
+                    ]
+        append_recovery_label_log(
+            start_frame=recovery_intervention_start,
+            end_frame=end_frame,
+            label=label,
+            status=status if label is not None else "unlabeled",
+        )
+        recovery_intervention_start = None
+        selected_recovery_label = None
+        recovery_intervention_id += 1
 
     teleop_arm_for_mode_switch: Any | None = None
     if isinstance(teleop, Teleoperator):
@@ -252,22 +327,73 @@ def record_loop(
                 if intervention_state == INTERVENTION_STATE_POLICY:
                     set_teleop_manual_control(True)
                     intervention_state = INTERVENTION_STATE_ACTIVE
+                    if recovery_language_labeling_enabled:
+                        recovery_intervention_start = (
+                            int(dataset.episode_buffer["size"])
+                            if dataset is not None and dataset.episode_buffer is not None
+                            else 0
+                        )
+                        selected_recovery_label = None
+                        if recovery_language_labeling_source == "human":
+                            logging.warning(
+                                "Manual recovery started. Select recovery language: "
+                                "1=REGRASP_KETTLE_FROM_ABOVE, "
+                                "2=UPRIGHT_KETTLE_THEN_REGRASP, "
+                                "3=REGRASP_KETTLE_AND_REPLACE_ON_PLATE."
+                            )
                     logging.info("Intervention enabled (S1): teleop actions now override policy execution.")
                 else:
-                    set_teleop_manual_control(False)
-                    intervention_state = INTERVENTION_STATE_RELEASE
-                    if policy is not None and preprocessor is not None and postprocessor is not None:
-                        policy.reset()
-                        preprocessor.reset()
-                        postprocessor.reset()
-                        if acp_inference.enable and acp_inference.use_cfg:
-                            cond_policy_runtime_state = _capture_policy_runtime_state(policy)
-                            uncond_policy_runtime_state = _capture_policy_runtime_state(policy)
-                    if policy is not None and preprocessor is not None and postprocessor is not None:
-                        logging.info("Policy cache reset on release: next policy action is recomputed.")
-                    logging.info("Intervention release requested (S2): returning control to policy.")
+                    pending_choice = events.get("recovery_language_choice")
+                    if (
+                        recovery_language_labeling_enabled
+                        and recovery_language_labeling_source == "human"
+                        and selected_recovery_label is None
+                        and not isinstance(pending_choice, dict)
+                    ):
+                        logging.warning(
+                            "Recovery language is not selected. Press 1, 2, or 3 before pressing 'i' again."
+                        )
+                    else:
+                        if recovery_language_labeling_enabled:
+                            if recovery_language_labeling_source == "human":
+                                if isinstance(pending_choice, dict):
+                                    selected_recovery_label = pending_choice
+                            elif recovery_vlm_monitor is not None:
+                                selected_recovery_label = recovery_vlm_monitor.get_latest_recovery_label()
+                            current_end_frame = (
+                                int(dataset.episode_buffer["size"])
+                                if dataset is not None and dataset.episode_buffer is not None
+                                else 0
+                            )
+                            finalize_recovery_intervention(
+                                current_end_frame,
+                                status="labeled" if selected_recovery_label is not None else "unlabeled",
+                            )
+                        events["recovery_language_choice"] = None
+                        set_teleop_manual_control(False)
+                        intervention_state = INTERVENTION_STATE_RELEASE
+                        if policy is not None and preprocessor is not None and postprocessor is not None:
+                            policy.reset()
+                            preprocessor.reset()
+                            postprocessor.reset()
+                            if acp_inference.enable and acp_inference.use_cfg:
+                                cond_policy_runtime_state = _capture_policy_runtime_state(policy)
+                                uncond_policy_runtime_state = _capture_policy_runtime_state(policy)
+                        if policy is not None and preprocessor is not None and postprocessor is not None:
+                            logging.info("Policy cache reset on release: next policy action is recomputed.")
+                        logging.info("Intervention release requested (S2): returning control to policy.")
             else:
                 logging.info("Intervention toggle ignored because policy+teleop are not both active.")
+
+        pending_choice = events.get("recovery_language_choice")
+        if (
+            recovery_language_labeling_enabled
+            and recovery_language_labeling_source == "human"
+            and intervention_state == INTERVENTION_STATE_ACTIVE
+            and isinstance(pending_choice, dict)
+        ):
+            selected_recovery_label = pending_choice
+            events["recovery_language_choice"] = None
 
         # Get robot observation
         obs = robot.get_observation()
@@ -423,6 +549,10 @@ def record_loop(
                 frame["complementary_info.is_intervention"] = np.array([is_intervention], dtype=np.float32)
             if "complementary_info.state" in dataset.features:
                 frame["complementary_info.state"] = np.array([intervention_state], dtype=np.float32)
+            if "complementary_info.recovery_language_id" in dataset.features:
+                frame["complementary_info.recovery_language_id"] = ""
+            if "complementary_info.recovery_language" in dataset.features:
+                frame["complementary_info.recovery_language"] = ""
             if "complementary_info.collector_policy_id" in dataset.features:
                 frame["complementary_info.collector_policy_id"] = resolve_collector_policy_id(
                     intervention_enabled=intervention_enabled,
@@ -445,3 +575,11 @@ def record_loop(
         precise_sleep(max(1 / fps - dt_s, 0.0))
 
         timestamp = time.perf_counter() - start_episode_t
+
+    if recovery_intervention_start is not None:
+        end_frame = (
+            int(dataset.episode_buffer["size"])
+            if dataset is not None and dataset.episode_buffer is not None
+            else recovery_intervention_start
+        )
+        finalize_recovery_intervention(end_frame, status="episode_ended")

@@ -198,7 +198,7 @@ class PlacementVerifier:
             raise ValueError("Check vlac.placement Python, grounded_sam_root and worker_path")
         self._log = tempfile.NamedTemporaryFile(prefix="placement-worker-", suffix=".log", delete=False)
         self.log_path = self._log.name
-        LOGGER.info("Loading Grounded SAM 2 in its own environment; log: %s", self.log_path)
+        LOGGER.debug("Loading Grounded SAM 2 in its own environment; log: %s", self.log_path)
         try:
             self._process = subprocess.Popen(
                 [str(self.python), "-u", str(self.worker_path.resolve())], cwd=str(self.root.resolve()),
@@ -210,7 +210,7 @@ class PlacementVerifier:
             payload = {**asdict(self.config), "grounded_sam_root": str(self.root.resolve())}
             if self.config.debug_dir:
                 payload["debug_dir"] = str(Path(self.config.debug_dir).expanduser().resolve() / f"run-{os.getpid()}-{time.time_ns()}")
-                LOGGER.info("Placement visual evidence: %s", payload["debug_dir"])
+                LOGGER.debug("Placement visual evidence: %s", payload["debug_dir"])
             self._send(payload)
             ready = self._receive(self.config.startup_timeout_s)
             if (ready.get("type") != "ready" or ready.get("protocol_version") != 2
@@ -218,10 +218,10 @@ class PlacementVerifier:
                 raise RuntimeError(ready.get("error", "Unsupported placement worker protocol"))
             self._thread = threading.Thread(target=self._run, name="placement-ipc", daemon=True)
             self._thread.start()
-            LOGGER.info("Placement ready: %s -> %s, center_distance_threshold_px=%.1f; shared RGB frames only",
-                        self.config.source_query, self.config.target_query, self.config.center_distance_threshold_px)
+            LOGGER.debug("Placement ready: %s -> %s, center_distance_threshold_px=%.1f; shared RGB frames only",
+                         self.config.source_query, self.config.target_query, self.config.center_distance_threshold_px)
             if self.config.relation != "center_distance":
-                LOGGER.info("Placement：旧 relation=%s 已由中心距离判据替代。", self.config.relation)
+                LOGGER.debug("Placement：旧 relation=%s 已由中心距离判据替代。", self.config.relation)
         except BaseException:
             self.close()
             raise
@@ -263,7 +263,7 @@ class PlacementVerifier:
         if self.monitor.triggered_at is None:
             self.monitor.trigger(now)
             self._last_submission = float("-inf")
-            LOGGER.info("Placement：收到 VLAC 疑似完成事件，开始比较底部中心与承托中心的距离。")
+            LOGGER.debug("Placement：收到 VLAC 疑似完成事件，开始比较底部中心与承托中心的距离。")
 
     def update(self, frame, now):
         if self._failure is not None:
@@ -301,9 +301,9 @@ class PlacementVerifier:
             if state == "ignored":
                 continue
             if self.config.log_results:
-                LOGGER.info("Placement state=%s, distance_px=%s, threshold_px=%.1f, base=%s, target=%s, age=%.2fs, infer=%.2fs",
-                            state, result.get("distance_px"), self.config.center_distance_threshold_px,
-                            result.get("base_center"), result.get("target_center"), age, result.get("inference_s", 0))
+                LOGGER.debug("Placement state=%s, distance_px=%s, threshold_px=%.1f, base=%s, target=%s, age=%.2fs, infer=%.2fs",
+                             state, result.get("distance_px"), self.config.center_distance_threshold_px,
+                             result.get("base_center"), result.get("target_center"), age, result.get("inference_s", 0))
             if state == "success" and previous != state:
                 LOGGER.info("Placement success：物体已放准，中心距离 %.1fpx ≤ %.1fpx。",
                             result["distance_px"], self.config.center_distance_threshold_px)

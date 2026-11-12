@@ -133,15 +133,22 @@ def _validate_request(payload: Any) -> dict[str, Any]:
 
 
 def _build_content(request: dict[str, Any]) -> list[dict[str, Any]]:
-    """Use exactly the standalone benchmark's default single-image prompt.
-
-    Detector events remain request/log metadata; they do not alter the image-only
-    classification prompt or introduce historical motion assumptions.
-    """
+    """Use the standalone benchmark prompt with authoritative detector context."""
     image = _decode_image(request["frames"][0]["image"])
     image.thumbnail((640, 640), Image.Resampling.LANCZOS)
+    trigger = "none"
+    for event in request.get("trigger_events", []):
+        source = str(event.get("source", "")).lower()
+        kind = str(event.get("kind", "")).lower()
+        if source in {"sam2", "placement"} and kind == "placement_misaligned":
+            trigger = "sam2_placement_misaligned"
+            break
+        if source == "sam2" and kind == "placement_tracking_lost":
+            trigger = "sam2_tracking_lost"
+        elif source == "vlac" and kind in {"value_stalled", "negative_progress", "stall"}:
+            trigger = "vlac_stalled"
     return [
-        {"type": "text", "text": build_prompt(request["task"], "none", "")},
+        {"type": "text", "text": build_prompt(request["task"], trigger, "")},
         {"type": "image", "image": image},
     ]
 

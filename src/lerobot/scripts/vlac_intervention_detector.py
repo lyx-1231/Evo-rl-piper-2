@@ -358,7 +358,7 @@ class VLACInterventionDetector:
             raise ValueError("VLAC requires a task description.")
         self._log = tempfile.NamedTemporaryFile(prefix="vlac-worker-", suffix=".log", delete=False)
         self.log_path = self._log.name
-        LOGGER.info("Loading VLAC in its own environment; worker log: %s", self.log_path)
+        LOGGER.debug("Loading VLAC in its own environment; worker log: %s", self.log_path)
         try:
             self._process = subprocess.Popen(
                 [str(Path(self.config.python_executable).expanduser()), "-u", str(worker)],
@@ -389,23 +389,23 @@ class VLACInterventionDetector:
                 self._placement.start()
             self._thread = threading.Thread(target=self._run, name="vlac-ipc", daemon=True)
             self._thread.start()
-            LOGGER.info("VLAC ready: reference_frames=%s, camera=%s (shared observation).",
-                        ready["reference_frames"], self.config.camera_key)
-            LOGGER.info(
+            LOGGER.debug("VLAC ready: reference_frames=%s, camera=%s (shared observation).",
+                         ready["reference_frames"], self.config.camera_key)
+            LOGGER.debug(
                 "VLAC reference source=%s, reference_images=%s.",
                 self.config.reference_mode,
                 ready["reference_frames"],
             )
             if self.config.decision_mode == "value":
-                LOGGER.info("VLAC value-only mode: startup_grace=%.1fs, stall_window=%.1fs, stall_confirm=%.1fs, high_value=%.1f, high_confirm=%.1fs",
-                            self.config.startup_grace_s, self.config.stall_window_s,
-                            self.config.stall_confirm_s, self.config.value_high_threshold,
-                            self.config.value_high_confirm_s)
+                LOGGER.debug("VLAC value-only mode: startup_grace=%.1fs, stall_window=%.1fs, stall_confirm=%.1fs, high_value=%.1f, high_confirm=%.1fs",
+                             self.config.startup_grace_s, self.config.stall_window_s,
+                             self.config.stall_confirm_s, self.config.value_high_threshold,
+                             self.config.value_high_confirm_s)
                 if (self.config.goal_candidate_value is not None or self.config.goal_adjustment_s is not None
                         or self.config.visual_anomaly_enabled):
-                    LOGGER.warning("VLAC value 模式仅监测进展与停滞；忽略旧 goal_candidate_value、goal_adjustment_s 和视觉异常开关。")
+                    LOGGER.debug("VLAC value 模式仅监测进展与停滞；忽略旧 goal_candidate_value、goal_adjustment_s 和视觉异常开关。")
             else:
-                LOGGER.info("VLAC legacy decision_mode=%s; value checks are disabled", self.config.decision_mode)
+                LOGGER.debug("VLAC legacy decision_mode=%s; value checks are disabled", self.config.decision_mode)
         except BaseException as exc:
             self.close()
             if isinstance(exc, Exception):
@@ -517,18 +517,28 @@ class VLACInterventionDetector:
             placement_state_before = self._placement.monitor.state
             self._placement.update(frame, now)
             placement_state_after = self._placement.monitor.state
-            if placement_state_after in {"fail", "tracking_lost"} and placement_state_before != placement_state_after:
-                reason = (
-                    "SAM2 detected that the kettle is not centered on the green plate."
+            if placement_state_after in {"fail", "tracking_lost"}:
+                placement_kind = (
+                    "placement_misaligned"
                     if placement_state_after == "fail"
-                    else "SAM2 lost localization while verifying the kettle placement on the green plate."
+                    else "placement_tracking_lost"
                 )
-                self._queue_intervention(
-                    "sam2",
-                    "placement_misaligned" if placement_state_after == "fail" else "placement_tracking_lost",
-                    reason,
-                    now,
+                reason = (
+                    "kettle is not centered on the green plate."
+                    if placement_state_after == "fail"
+                    else "lost localization while verifying the kettle placement on the green plate."
                 )
+                # PlacementVerifier logs an alert on its own cooldown. Mirror that
+                # alert here instead of relying only on a state transition: a
+                # repeated SAM2 warning must also trigger a fresh frozen head frame
+                # for Recovery VLM.
+                alert_key = f"sam2:{placement_kind}"
+                state_changed = placement_state_before != placement_state_after
+                cooldown = self.config.placement.alert_cooldown_s
+                alert_due = now - self._alert_times.get(alert_key, float("-inf")) >= cooldown
+                if state_changed or alert_due:
+                    self._alert_times[alert_key] = now
+                    self._queue_intervention("sam2", placement_kind, reason, now)
 
     def submit(self, frame: np.ndarray, now: float) -> None:
         if self._previous is not None and now - self._previous_t < self.config.sample_interval_s:
@@ -584,10 +594,10 @@ class VLACInterventionDetector:
             negative_count = sum(value <= self.config.negative_score_threshold for value in window_scores)
             window_sum = math.fsum(window_scores)
             if self.config.log_scores:
-                LOGGER.info("VLAC score=%+.2f, pair_dt=%.2fs, age=%.2fs, negative_streak=%d, "
-                            "window_negatives=%d/%d, window_sum=%+.2f, mode=%s",
-                            score, result["timestamp"] - result["pair_start"], age, self._negative_streak,
-                            negative_count, len(window_scores), window_sum, self.config.decision_mode)
+                LOGGER.debug("VLAC score=%+.2f, pair_dt=%.2fs, age=%.2fs, negative_streak=%d, "
+                             "window_negatives=%d/%d, window_sum=%+.2f, mode=%s",
+                             score, result["timestamp"] - result["pair_start"], age, self._negative_streak,
+                             negative_count, len(window_scores), window_sum, self.config.decision_mode)
             if self.config.decision_mode == "window":
                 needs_help = (negative_count >= self.config.window_negative_count
                               and window_sum <= self.config.window_score_threshold)
@@ -617,9 +627,9 @@ class VLACInterventionDetector:
         if decision.state == "unknown":
             self._warn("VLAC 无法解析 value，清除证据并重新观察。", now)
         if self.config.log_scores:
-            LOGGER.info("VLAC value=%s, smooth_value=%s, state=%s, age=%.2fs, infer=%.2fs",
-                        result.get("value"), decision.value, decision.state,
-                        age, result.get("inference_s", 0.0))
+            LOGGER.debug("VLAC value=%s, smooth_value=%s, state=%s, age=%.2fs, infer=%.2fs",
+                         result.get("value"), decision.value, decision.state,
+                         age, result.get("inference_s", 0.0))
         if decision.state == "likely_complete" and self._value_state != "likely_complete":
             LOGGER.info("VLAC：value 持续较高，疑似完成；暂停停滞提示并继续观察，尚未核验最终结果正确性。")
         if decision.state == "likely_complete" and self._placement is not None:
@@ -665,7 +675,7 @@ class VLACInterventionDetector:
             self._stage1_latched = True
             self._stage_status[0] = "completed"
             self._stage1_completed_at = timestamp
-            LOGGER.info("VLAC staged: Stage 1 completed.")
+            LOGGER.debug("VLAC staged: Stage 1 completed.")
 
         raw_progress = (
             result.get("stage1_value")
@@ -788,7 +798,7 @@ class VLACInterventionDetector:
                 )
 
         if self.config.log_scores:
-            LOGGER.info(
+            LOGGER.debug(
                 "VLAC staged stage=%d progress=%.3f success_threshold=%.2f "
                 "stage1_latched=%s task_completed=%s",
                 result_stage,
@@ -891,7 +901,7 @@ class VLACInterventionDetector:
 
     def _warn(self, message: str, now: float) -> None:
         if now - self._last_warning_t >= 10.0:
-            LOGGER.warning("VLAC: %s", message)
+            LOGGER.debug("VLAC: %s", message)
             self._last_warning_t = now
 
     def _send(self, payload: dict) -> None:

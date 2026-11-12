@@ -191,6 +191,23 @@ class DatasetRecordConfig:
 
 
 @dataclass
+class RecoveryLanguageLabelingConfig:
+    enable: bool = False
+    source: str = "human"
+    output_path: str = "./outputs/recovery_human_labels.jsonl"
+
+    def validate(self, recovery_vlm: RecoveryVLMConfig) -> None:
+        if self.source not in {"human", "auto"}:
+            raise ValueError("`recovery_language_labeling.source` must be 'human' or 'auto'.")
+        if self.enable and self.source == "auto" and not recovery_vlm.enable:
+            raise ValueError(
+                "`recovery_language_labeling.source=auto` requires `recovery_vlm.enable=true`."
+            )
+        if not self.output_path:
+            raise ValueError("`recovery_language_labeling.output_path` must be non-empty.")
+
+
+@dataclass
 class RecordConfig:
     robot: RobotConfig
     dataset: DatasetRecordConfig
@@ -243,6 +260,11 @@ class RecordConfig:
     # Optional advisory Qwen service client; the Qwen model itself runs in another environment.
     recovery_vlm: RecoveryVLMConfig = field(default_factory=RecoveryVLMConfig)
 
+    # Label each manually controlled intervention segment with a fixed recovery language.
+    recovery_language_labeling: RecoveryLanguageLabelingConfig = field(
+        default_factory=RecoveryLanguageLabelingConfig
+    )
+
     def __post_init__(self):
         # HACK: We parse again the cli args here to get the pretrained path if there was one.
         policy_path = parser.get_path_arg("policy")
@@ -278,6 +300,17 @@ class RecordConfig:
                     "`intervention_toggle_key`, `episode_success_key`, and `episode_failure_key` must be distinct."
                 )
 
+        if self.recovery_language_labeling.enable and self.recovery_language_labeling.source == "human":
+            if self.intervention_toggle_key.lower() in {"1", "2", "3"}:
+                raise ValueError("`intervention_toggle_key` cannot be 1, 2, or 3 when human recovery labeling is enabled.")
+            if self.enable_episode_outcome_labeling and any(
+                key.lower() in {"1", "2", "3"}
+                for key in (self.episode_success_key, self.episode_failure_key)
+            ):
+                raise ValueError(
+                    "`episode_success_key` and `episode_failure_key` cannot be 1, 2, or 3 when human recovery labeling is enabled."
+                )
+
         if self.default_episode_success is not None:
             self.default_episode_success = normalize_episode_success_label(self.default_episode_success)
 
@@ -291,6 +324,7 @@ class RecordConfig:
             raise ValueError("`communication_retry_timeout_s` must be >= 0.")
         if self.communication_retry_interval_s <= 0:
             raise ValueError("`communication_retry_interval_s` must be > 0.")
+        self.recovery_language_labeling.validate(self.recovery_vlm)
 
     @classmethod
     def __get_path_fields__(cls) -> list[str]:
@@ -302,6 +336,7 @@ def _ensure_human_inloop_compatible_features(
     dataset_features: dict[str, dict],
     *,
     action_feature_names: list[str],
+    include_recovery_language: bool = False,
 ) -> None:
     # Keep human-in-loop datasets schema-stable across teleop-only and policy-assisted phases so they can merge.
     dataset_features["complementary_info.policy_action"] = {
@@ -319,6 +354,17 @@ def _ensure_human_inloop_compatible_features(
         "shape": (1,),
         "names": ["state"],
     }
+    if include_recovery_language:
+        dataset_features["complementary_info.recovery_language_id"] = {
+            "dtype": "string",
+            "shape": (1,),
+            "names": ["recovery_language_id"],
+        }
+        dataset_features["complementary_info.recovery_language"] = {
+            "dtype": "string",
+            "shape": (1,),
+            "names": ["recovery_language"],
+        }
 
 
 @parser.wrap()
@@ -361,7 +407,11 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
     if cfg.teleop is not None:
         action_names = dataset_features[ACTION]["names"]
         action_names = list(robot.action_features) if action_names is None else list(action_names)
-        _ensure_human_inloop_compatible_features(dataset_features, action_feature_names=action_names)
+        _ensure_human_inloop_compatible_features(
+            dataset_features,
+            action_feature_names=action_names,
+            include_recovery_language=cfg.recovery_language_labeling.enable,
+        )
     if cfg.enable_collector_policy_id:
         dataset_features["complementary_info.collector_policy_id"] = {
             "dtype": "string",
@@ -520,6 +570,10 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
             intervention_toggle_key=cfg.intervention_toggle_key,
             episode_success_key=cfg.episode_success_key if cfg.enable_episode_outcome_labeling else None,
             episode_failure_key=cfg.episode_failure_key if cfg.enable_episode_outcome_labeling else None,
+            recovery_language_labeling_enabled=(
+                cfg.recovery_language_labeling.enable
+                and cfg.recovery_language_labeling.source == "human"
+            ),
         )
 
         with VideoEncodingManager(dataset):
@@ -527,6 +581,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
             while recorded_episodes < cfg.dataset.num_episodes and not events["stop_recording"]:
                 events["exit_early"] = False
                 events["episode_outcome"] = None
+                events["recovery_language_choice"] = None
                 if events["stop_recording"]:
                     break
                 log_say(f"Recording episode {dataset.num_episodes}", cfg.play_sounds)
@@ -558,6 +613,9 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                         acp_inference=cfg.acp_inference,
                         vlac_detector=vlac_detector,
                         recovery_vlm_monitor=recovery_vlm_monitor,
+                        recovery_language_labeling_enabled=cfg.recovery_language_labeling.enable,
+                        recovery_language_labeling_source=cfg.recovery_language_labeling.source,
+                        recovery_language_labeling_output_path=cfg.recovery_language_labeling.output_path,
                         communication_retry_timeout_s=cfg.communication_retry_timeout_s,
                         communication_retry_interval_s=cfg.communication_retry_interval_s,
                     )

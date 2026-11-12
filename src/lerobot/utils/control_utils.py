@@ -41,6 +41,7 @@ from lerobot.policies.utils import prepare_observation_for_inference
 from lerobot.processor import PolicyAction, PolicyProcessorPipeline
 from lerobot.robots import Robot
 from lerobot.utils.recording_annotations import EPISODE_FAILURE, EPISODE_SUCCESS
+from lerobot.utils.recovery_language import RECOVERY_LANGUAGE_CHOICES, RECOVERY_LANGUAGES
 
 # Minimum interval (seconds) between consecutive intervention toggle presses.
 INTERVENTION_TOGGLE_COOLDOWN_S = 0.5
@@ -76,11 +77,13 @@ class TTYKeyboardListener:
         intervention_toggle_key: str,
         episode_success_key: str | None,
         episode_failure_key: str | None,
+        recovery_language_labeling_enabled: bool = False,
     ):
         self.events = events
         self.intervention_toggle_key = intervention_toggle_key.lower()
         self.episode_success_key = episode_success_key.lower() if episode_success_key else None
         self.episode_failure_key = episode_failure_key.lower() if episode_failure_key else None
+        self.recovery_language_labeling_enabled = recovery_language_labeling_enabled
         self._fd = sys.stdin.fileno()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -168,6 +171,18 @@ class TTYKeyboardListener:
             self._last_intervention_time = now
             print(f"'{self.intervention_toggle_key}' key pressed. Toggling intervention mode...")
             self.events["toggle_intervention"] = True
+        elif self.recovery_language_labeling_enabled and normalized in {"1", "2", "3"}:
+            choice = RECOVERY_LANGUAGE_CHOICES[int(normalized)]
+            self.events["recovery_language_choice"] = {
+                "choice": int(normalized),
+                "failure_reason_id": choice[0],
+                "recovery_language_id": choice[1],
+                "recovery_language": RECOVERY_LANGUAGES[choice[1]],
+                "provider": "human",
+            }
+            print(
+                f"Recovery language selected: {normalized} -> {choice[0]} / {choice[1]}"
+            )
         elif self.episode_success_key and normalized == self.episode_success_key:
             print(f"'{self.episode_success_key}' key pressed. Marking episode as success and exiting loop...")
             self.events["episode_outcome"] = EPISODE_SUCCESS
@@ -233,6 +248,7 @@ def init_keyboard_listener(
     intervention_toggle_key: str = "i",
     episode_success_key: str | None = None,
     episode_failure_key: str | None = None,
+    recovery_language_labeling_enabled: bool = False,
 ):
     """
     Initializes a non-blocking keyboard listener for real-time user interaction.
@@ -256,6 +272,7 @@ def init_keyboard_listener(
     events["stop_recording"] = False
     events["toggle_intervention"] = False
     events["episode_outcome"] = None
+    events["recovery_language_choice"] = None
 
     listener = None
     if not is_headless():
@@ -284,6 +301,23 @@ def init_keyboard_listener(
                     last_intervention_time[0] = now
                     print(f"'{intervention_toggle_key}' key pressed. Toggling intervention mode...")
                     events["toggle_intervention"] = True
+                elif (
+                    recovery_language_labeling_enabled
+                    and hasattr(key, "char")
+                    and key.char in {"1", "2", "3"}
+                ):
+                    choice = RECOVERY_LANGUAGE_CHOICES[int(key.char)]
+                    events["recovery_language_choice"] = {
+                        "choice": int(key.char),
+                        "failure_reason_id": choice[0],
+                        "recovery_language_id": choice[1],
+                        "recovery_language": RECOVERY_LANGUAGES[choice[1]],
+                        "provider": "human",
+                    }
+                    print(
+                        f"Recovery language selected: {key.char} -> "
+                        f"{choice[0]} / {choice[1]}"
+                    )
                 elif (
                     episode_success_key
                     and hasattr(key, "char")
@@ -315,6 +349,7 @@ def init_keyboard_listener(
             intervention_toggle_key=intervention_toggle_key,
             episode_success_key=episode_success_key,
             episode_failure_key=episode_failure_key,
+            recovery_language_labeling_enabled=recovery_language_labeling_enabled,
         )
         listener.start()
         logging.warning(

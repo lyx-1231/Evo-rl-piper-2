@@ -132,9 +132,9 @@ class RecoveryVLMTests(unittest.TestCase):
         ) as logs:
             self.monitor._run_worker()
         self.assertEqual(sum(item["type"] == "image" for item in captured[0]), 1)
-        self.assertEqual(captured[0][0]["text"], benchmark.build_prompt(self.monitor.task, "none", ""))
-        self.assertIn(RECOVERY_LANGUAGES["REGRASP_KETTLE_FROM_ABOVE"], "\n".join(logs.output))
-        self.assertIn("桌面左侧", "\n".join(logs.output))
+        self.assertEqual(captured[0][0]["text"], benchmark.build_prompt(self.monitor.task, "vlac_stalled", ""))
+        self.assertIn("recovery_id=REGRASP_KETTLE_FROM_ABOVE", "\n".join(logs.output))
+        self.assertIn("evidence=水壶直立，仍在盘子外的桌面上。", "\n".join(logs.output))
         prediction = self.events()[-1]
         self.assertEqual(prediction["event"], "prediction")
         self.assertEqual(prediction["objects"], response["objects"])
@@ -142,6 +142,75 @@ class RecoveryVLMTests(unittest.TestCase):
         self.assertEqual(prediction["frame_count"], 1)
         self.assertEqual(prediction["frame_elapsed_s"], [2])
         self.assertEqual(prediction["clip_duration_s"], 0)
+        self.assertEqual(prediction["recovery_language"], RECOVERY_LANGUAGES["REGRASP_KETTLE_FROM_ABOVE"])
+
+    def test_deepseek_payload_uses_shared_prompt_and_fixed_settings(self):
+        config = RecoveryVLMConfig(
+            enable=True,
+            provider="deepseek",
+            api_key="test-key",
+            model="deepseek-flash",
+            base_url="https://api.deepseek.com/v1",
+            thinking="disabled",
+            max_new_tokens=512,
+        )
+        monitor = RecoveryVLMMonitor(
+            config,
+            task=self.monitor.task,
+            output_path=Path(self.directory.name) / "deepseek-events.jsonl",
+        )
+        monitor.begin_episode(7)
+        monitor.update({"head": self.frame}, self.trigger, now=101)
+        response = {
+            "id": "chatcmpl-test",
+            "model": "deepseek-flash",
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {
+                    "content": json.dumps({
+                        "failure_detected": True,
+                        "failure_reason_id": "KETTLE_GRASP_FAILED",
+                        "recovery_language_id": "REGRASP_KETTLE_FROM_ABOVE",
+                        "confidence": 0.8,
+                        "evidence": "水壶仍由桌面支撑，未放在绿色盘子上。",
+                        "objects": [{"name": "水壶", "location": "桌面左侧", "state": "直立"}],
+                        "spatial_relations": ["水壶在绿色盘子外"],
+                    }, ensure_ascii=False),
+                },
+            }],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 20},
+        }
+        captured = {}
+
+        def urlopen(request, timeout):
+            captured["url"] = request.full_url
+            captured["headers"] = dict(request.header_items())
+            captured["timeout"] = timeout
+            captured["payload"] = json.loads(request.data)
+            return io.BytesIO(json.dumps(response, ensure_ascii=False).encode())
+
+        monitor._stop.set()
+        with patch("urllib.request.urlopen", side_effect=urlopen), self.assertLogs(
+            "lerobot.scripts.recovery_vlm_monitor", level="INFO"
+        ):
+            monitor._run_worker()
+
+        self.assertEqual(captured["url"], "https://api.deepseek.com/v1/chat/completions")
+        self.assertEqual(captured["headers"]["Authorization"], "Bearer test-key")
+        payload = captured["payload"]
+        self.assertEqual(payload["model"], "deepseek-flash")
+        self.assertEqual(payload["max_tokens"], 512)
+        self.assertEqual(payload["thinking"], {"type": "disabled"})
+        self.assertEqual(payload["response_format"], {"type": "json_object"})
+        self.assertEqual(payload["temperature"], 0)
+        self.assertFalse(payload["stream"])
+        content = payload["messages"][0]["content"]
+        self.assertEqual(content[0]["text"], benchmark.build_prompt(self.monitor.task, "vlac_stalled", ""))
+        self.assertEqual(content[1]["type"], "image_url")
+        self.assertTrue(content[1]["image_url"]["url"].startswith("data:image/jpeg;base64,"))
+        prediction = json.loads(monitor.output_path.read_text().splitlines()[-1])
+        self.assertEqual(prediction["provider"], "deepseek")
+        self.assertEqual(prediction["api_model"], "deepseek-flash")
         self.assertEqual(prediction["recovery_language"], RECOVERY_LANGUAGES["REGRASP_KETTLE_FROM_ABOVE"])
 
     def test_request_rejects_unordered_timestamps_and_legacy_pairs(self):
@@ -161,6 +230,56 @@ class RecoveryVLMTests(unittest.TestCase):
                 job = self.monitor._jobs.get_nowait()
                 self.assertEqual(len(job["frames"]), 1)
                 self.assertEqual(job["trigger_events"][0]["kind"], kind)
+                event = self.events()[0]
+                self.assertTrue(event["head_frame_captured"])
+                self.assertTrue(event["inference_queued"])
+
+    def test_sam2_placement_misalignment_overrides_vlm_reason_and_language(self):
+        job = {
+            "trigger_events": [{
+                "source": "sam2",
+                "kind": "placement_misaligned",
+                "reason": "kettle is not centered on the green plate.",
+            }],
+        }
+        model_result = {
+            "failure_detected": True,
+            "failure_reason_id": "KETTLE_GRASP_FAILED",
+            "recovery_language_id": "REGRASP_KETTLE_FROM_ABOVE",
+            "recovery_language": RECOVERY_LANGUAGES["REGRASP_KETTLE_FROM_ABOVE"],
+            "confidence": 0.8,
+            "evidence": "模型误判水壶仍在桌面上。",
+        }
+
+        result = self.monitor._apply_detector_constraints(job, model_result)
+
+        self.assertTrue(result["failure_detected"])
+        self.assertEqual(result["failure_reason_id"], "KETTLE_PLACEMENT_MISALIGNED")
+        self.assertEqual(result["recovery_language_id"], "REGRASP_KETTLE_AND_REPLACE_ON_PLATE")
+        self.assertEqual(
+            result["recovery_language"],
+            RECOVERY_LANGUAGES["REGRASP_KETTLE_AND_REPLACE_ON_PLATE"],
+        )
+        self.assertEqual(result["detector_override"], "sam2_placement_misaligned")
+        self.assertEqual(result["vlm_failure_reason_id"], "KETTLE_GRASP_FAILED")
+        self.assertEqual(result["vlm_recovery_language_id"], "REGRASP_KETTLE_FROM_ABOVE")
+        self.assertIn("SAM2", result["evidence"])
+
+    def test_sam2_prompt_context_is_used_by_qwen_service(self):
+        request = service._validate_request({
+            "task": self.monitor.task,
+            "trigger_events": [{
+                "source": "sam2",
+                "kind": "placement_misaligned",
+                "reason": "kettle is not centered on the green plate.",
+            }],
+            "frames": [{"elapsed_s": 1, "image": self.monitor._encode_image(self.frame)}],
+        })
+        content = service._build_content(request)
+        self.assertEqual(
+            content[0]["text"],
+            benchmark.build_prompt(self.monitor.task, "sam2_placement_misaligned", ""),
+        )
 
     def test_pending_triggers_coalesce_with_latest_frozen_snapshot(self):
         self.update(101, trigger=True)
@@ -220,7 +339,7 @@ class RecoveryVLMTests(unittest.TestCase):
         })
         content = service._build_content(request)
         self.assertEqual(len(content), 2)
-        self.assertEqual(content[0]["text"], benchmark.build_prompt(self.monitor.task, "none", ""))
+        self.assertEqual(content[0]["text"], benchmark.build_prompt(self.monitor.task, "vlac_stalled", ""))
         self.assertEqual(content[1]["image"].size, (640, 480))
 
     def test_request_rejects_multiple_frames(self):
@@ -234,6 +353,14 @@ class RecoveryVLMTests(unittest.TestCase):
                         {"history_duration_s": -1}, {"sample_interval_s": 0}, {"camera_keys": ["head", "wrist"]}):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 RecoveryVLMConfig(**options)
+
+    def test_config_validates_provider_specific_options(self):
+        for options in ({"provider": "other"}, {"provider": "deepseek"},
+                        {"provider": "deepseek", "api_key": "key", "thinking": "maybe"},
+                        {"provider": "deepseek", "api_key": "key", "base_url": "not-a-url"}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                RecoveryVLMConfig(**options)
+        self.assertEqual(RecoveryVLMConfig(provider="deepseek", api_key="key").model, "deepseek-flash")
 
     def test_fixed_mapping_is_identical_and_rejects_mismatched_language(self):
         self.assertEqual(RECOVERY_LANGUAGES, service.RECOVERY_LANGUAGES)
