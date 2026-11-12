@@ -49,7 +49,7 @@ from lerobot.teleoperators import Teleoperator, koch_leader, omx_leader, so_lead
 from lerobot.teleoperators.keyboard.teleop_keyboard import KeyboardTeleop
 from lerobot.utils.constants import ACTION, OBS_STR
 from lerobot.utils.recording_annotations import resolve_collector_policy_id
-from lerobot.utils.recovery_language import RECOVERY_LANGUAGES, build_recovery_task
+from lerobot.utils.recovery_language import RECOVERY_LANGUAGE_CHOICES, RECOVERY_LANGUAGES, build_recovery_task
 from lerobot.utils.robot_utils import precise_sleep
 from lerobot.utils.utils import get_safe_torch_device
 from lerobot.utils.visualization_utils import log_rerun_data
@@ -173,6 +173,37 @@ def record_loop(
     recovery_intervention_id = 0
     selected_recovery_label: dict[str, Any] | None = None
 
+    def recovery_label_choice(label: dict[str, Any] | None) -> int | None:
+        if label is None:
+            return None
+        recovery_language_id = label.get("recovery_language_id")
+        return next(
+            (
+                choice
+                for choice, (_, language_id) in RECOVERY_LANGUAGE_CHOICES.items()
+                if language_id == recovery_language_id
+            ),
+            None,
+        )
+
+    def log_recovery_label(label: dict[str, Any] | None, *, prefix: str) -> None:
+        if label is None:
+            logging.info(
+                "%s Recovery language pending: Qwen/DeepSeek has not produced a valid recovery label yet.",
+                prefix,
+            )
+            return
+        logging.info(
+            "%s Recovery language selected: choice=%s, failure_reason_id=%s, "
+            "recovery_language_id=%s, provider=%s, recovery_language=%s",
+            prefix,
+            recovery_label_choice(label),
+            label.get("failure_reason_id"),
+            label.get("recovery_language_id"),
+            label.get("provider", "unknown"),
+            label.get("recovery_language"),
+        )
+
     def append_recovery_label_log(
         *,
         start_frame: int,
@@ -195,7 +226,7 @@ def record_loop(
             "end_frame": end_frame,
             "label_source": recovery_language_labeling_source,
             "status": status,
-            "choice": label.get("choice") if label else None,
+            "choice": recovery_label_choice(label),
             "failure_reason_id": label.get("failure_reason_id") if label else None,
             "recovery_language_id": label.get("recovery_language_id") if label else None,
             "recovery_language": label.get("recovery_language") if label else None,
@@ -341,6 +372,13 @@ def record_loop(
                                 "2=UPRIGHT_KETTLE_THEN_REGRASP, "
                                 "3=REGRASP_KETTLE_AND_REPLACE_ON_PLATE."
                             )
+                        elif recovery_language_labeling_source == "auto":
+                            selected_recovery_label = (
+                                recovery_vlm_monitor.get_latest_recovery_label()
+                                if recovery_vlm_monitor is not None
+                                else None
+                            )
+                            log_recovery_label(selected_recovery_label, prefix="Intervention started.")
                     logging.info("Intervention enabled (S1): teleop actions now override policy execution.")
                 else:
                     pending_choice = events.get("recovery_language_choice")
@@ -360,6 +398,7 @@ def record_loop(
                                     selected_recovery_label = pending_choice
                             elif recovery_vlm_monitor is not None:
                                 selected_recovery_label = recovery_vlm_monitor.get_latest_recovery_label()
+                            log_recovery_label(selected_recovery_label, prefix="Intervention ended.")
                             current_end_frame = (
                                 int(dataset.episode_buffer["size"])
                                 if dataset is not None and dataset.episode_buffer is not None

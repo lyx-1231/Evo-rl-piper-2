@@ -10,7 +10,7 @@
 cd "$HOME/project/Evo-RL"
 
 conda run --no-capture-output -n qwenvl python scripts/qwen_single_image_benchmark.py \
-  --image /home/zhiyu/project/Evo-RL/head-image-test/7.png \
+  --image /home/zhiyu/project/Evo-RL/head-image-test/6.png \
   --device-map cuda:0 \
   --max-image-side 640 \
   --max-new-tokens 512 \
@@ -59,4 +59,4 @@ conda run --no-capture-output -n qwenvl python scripts/qwen_single_image_benchma
 
 `--output` 会覆盖指定文件，请使用单独的测试报告路径。CPU 速度也受到实际 dtype、处理器、图片规模和输出长度影响，报告会记录这些测试条件。将 `--max-image-side` 降到 448 可作速度对照，但细节减少也可能改变诊断结果。
 
-单图可用于测试可见姿态、接触与相对位置判断；它无法直接观测“之前抬起来又滑落”等过程，也无法保证像素级放置精度。按照当前固定规则，只要水壶有任何部位在绿色盘子上但没有居中，就选择 `KETTLE_PLACEMENT_MISALIGNED`，即使仍有一部分接触桌面；只有确认水壶没有任何部位在绿色盘子上，才选择 `KETTLE_GRASP_FAILED`。`NO_CLEAR_FAILURE` 只用于明确看到水壶直立且居中放在绿色盘子上的画面；`UNCERTAIN_FAILURE` 仅用于完全看不清关键关系。`confidence` 是模型自评，不是经过标注数据校准的准确率。若要估计诊断准确率，需要用多张有人工真值的独立图片比较。
+单图可用于测试可见姿态、接触与相对位置判断；它无法直接观测“之前抬起来又滑落”等过程，也无法保证像素级放置精度。但按照当前固定规则，只要水壶仍由桌面支撑且没有任何部位在绿色盘子上，就选择 `KETTLE_GRASP_FAILED`，不因缺少动作过程而改为不确定。`NO_CLEAR_FAILURE` 只用于明确看到水壶直立且居中放在绿色盘子上的画面；`UNCERTAIN_FAILURE` 仅用于完全看不清关键关系。`confidence` 是模型自评，不是经过标注数据校准的准确率。若要估计诊断准确率，需要用多张有人工真值的独立图片比较。
