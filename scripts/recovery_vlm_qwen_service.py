@@ -14,6 +14,7 @@ import binascii
 import io
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -21,12 +22,30 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-import torch
 from PIL import Image, UnidentifiedImageError
-from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
 
 LOGGER = logging.getLogger("recovery_vlm_service")
-_ALLOWED_REASONS = {"none", "missed_grasp", "cup_slipped", "cup_tipped", "other", "uncertain"}
+FAILURE_REASONS = {
+    "KETTLE_GRASP_FAILED",
+    "KETTLE_TIPPED_OVER",
+    "KETTLE_PLACEMENT_MISALIGNED",
+    "NO_CLEAR_FAILURE",
+    "UNCERTAIN_FAILURE",
+}
+RECOVERY_LANGUAGES = {
+    "REGRASP_KETTLE_FROM_ABOVE": (
+        "Move the gripper above the kettle, align it with the kettle, and grasp the kettle again."
+    ),
+    "UPRIGHT_KETTLE_THEN_REGRASP": "Upright the kettle first, then grasp the kettle again.",
+    "REGRASP_KETTLE_AND_REPLACE_ON_PLATE": (
+        "Regrasp the kettle, align it with the green plate, and place it at the center of the green plate."
+    ),
+}
+REASON_TO_LANGUAGE = {
+    "KETTLE_GRASP_FAILED": "REGRASP_KETTLE_FROM_ABOVE",
+    "KETTLE_TIPPED_OVER": "UPRIGHT_KETTLE_THEN_REGRASP",
+    "KETTLE_PLACEMENT_MISALIGNED": "REGRASP_KETTLE_AND_REPLACE_ON_PLATE",
+}
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024
 _MAX_REQUEST_BYTES = 52 * 1024 * 1024
 
@@ -40,6 +59,9 @@ class QwenRuntime:
         self._inference_lock = threading.Lock()
 
     def load(self) -> None:
+        import torch
+        from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+
         model_path = self.model_path
         if not (model_path / "config.json").is_file():
             snapshots = model_path / "snapshots"
@@ -62,37 +84,12 @@ class QwenRuntime:
         LOGGER.info("Qwen model loaded and ready.")
 
     def predict(self, payload: dict[str, Any]) -> dict[str, Any]:
+        import torch
+
         if self.processor is None or self.model is None:
             raise RuntimeError("Qwen runtime is not loaded")
         request = _validate_request(payload)
-        keys = request["camera_keys"]
-        content: list[dict[str, Any]] = [{"type": "text", "text": "较早时刻（用于判断运动变化）："}]
-        for key in keys:
-            content.extend([
-                {"type": "text", "text": f"较早时刻的 {key} 相机："},
-                {"type": "image", "image": _decode_image(request["images"]["previous"][key])},
-            ])
-        content.append({"type": "text", "text": "当前时刻："})
-        for key in keys:
-            content.extend([
-                {"type": "text", "text": f"当前的 {key} 相机："},
-                {"type": "image", "image": _decode_image(request["images"]["current"][key])},
-            ])
-
-        options = "\n".join(f"{index}: {language}" for index, language in enumerate(request["recovery_languages"]))
-        content.append({
-            "type": "text",
-            "text": (
-                "你是机器人抓杯任务的视觉故障诊断助手。根据两台相机在较早时刻和当前时刻的画面，"
-                "判断是否发生抓取失败、杯子滑落或杯子倾倒。只能根据画面证据判断；证据不足时选择 uncertain，不要猜。"
-                f"\n原始任务：{request['task']}\n可选恢复 language（必须原样选择一个，不得改写）：\n{options}\n"
-                "若没有明确失败，failure_detected=false 且 recovery_language_index=null。若检测到失败，"
-                "failure_detected=true，并从选项中选一个最合适的索引。对不确定或不安全场景，优先选保守的人工检查选项。"
-                "只输出单个 JSON 对象，不要 Markdown，字段为：failure_detected (boolean), "
-                "failure_reason (none/missed_grasp/cup_slipped/cup_tipped/other/uncertain), "
-                "recovery_language_index (integer or null), confidence (0到1), evidence (简短中文)。"
-            ),
-        })
+        content = _build_content(request)
         messages = [{"role": "user", "content": content}]
         inputs = self.processor.apply_chat_template(
             messages, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt"
@@ -107,9 +104,9 @@ class QwenRuntime:
         raw = self.processor.batch_decode(
             trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False
         )[0]
-        result = _parse_and_validate(raw, len(request["recovery_languages"]))
-        index = result["recovery_language_index"]
-        result["recovery_language"] = None if index is None else request["recovery_languages"][index]
+        result = _parse_and_validate(raw)
+        language_id = result["recovery_language_id"]
+        result["recovery_language"] = None if language_id is None else RECOVERY_LANGUAGES[language_id]
         result["raw_response"] = raw
         result["server_inference_s"] = round(time.monotonic() - started, 3)
         return result
@@ -119,39 +116,91 @@ def _validate_request(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("request body must be a JSON object")
     task = payload.get("task")
-    keys = payload.get("camera_keys")
-    languages = payload.get("recovery_languages")
-    images = payload.get("images")
+    frames = payload.get("frames")
+    trigger_events = payload.get("trigger_events", [])
     max_new_tokens = payload.get("max_new_tokens", 160)
     if not isinstance(task, str) or not task.strip() or len(task) > 2000:
         raise ValueError("task must be a non-empty string of at most 2000 characters")
-    if not isinstance(keys, list) or len(keys) != 2:
-        raise ValueError("camera_keys must contain two distinct camera names")
-    if any(not isinstance(key, str) or not key.strip() for key in keys):
-        raise ValueError("camera_keys must contain non-empty strings")
-    if len(set(keys)) != 2:
-        raise ValueError("camera_keys must contain two distinct camera names")
-    if not isinstance(languages, list) or not 2 <= len(languages) <= 32:
-        raise ValueError("recovery_languages must contain 2 to 32 options")
-    if any(not isinstance(language, str) or not language.strip() for language in languages):
-        raise ValueError("recovery_languages must contain non-empty strings")
     if not isinstance(max_new_tokens, int) or isinstance(max_new_tokens, bool) or not 32 <= max_new_tokens <= 512:
         raise ValueError("max_new_tokens must be an integer between 32 and 512")
-    if not isinstance(images, dict) or set(images) != {"previous", "current"}:
-        raise ValueError("images must contain previous and current frame maps")
-    for time_key in ("previous", "current"):
-        frames = images[time_key]
-        if not isinstance(frames, dict) or set(frames) != set(keys):
-            raise ValueError(f"images.{time_key} keys must match camera_keys")
-        if any(not isinstance(frames[key], str) for key in keys):
-            raise ValueError(f"images.{time_key} values must be base64 strings")
+    if not isinstance(trigger_events, list):
+        raise ValueError("trigger_events must be a list")
+    if not isinstance(frames, list) or not 1 <= len(frames) <= 16:
+        raise ValueError("frames must contain 1 to 16 timestamped head frames; restart the rollout client if it sends images.previous/current")
+    previous_t = -math.inf
+    for frame in frames:
+        if not isinstance(frame, dict) or not isinstance(frame.get("image"), str):
+            raise ValueError("each frame must contain a base64 image string")
+        elapsed_s = frame.get("elapsed_s")
+        if (
+            not isinstance(elapsed_s, (int, float)) or isinstance(elapsed_s, bool)
+            or not math.isfinite(elapsed_s) or elapsed_s < 0 or elapsed_s <= previous_t
+        ):
+            raise ValueError("frames.elapsed_s must be finite, nonnegative and strictly increasing")
+        previous_t = elapsed_s
     return {
         "task": task,
-        "camera_keys": keys,
-        "recovery_languages": languages,
+        "trigger_events": trigger_events,
         "max_new_tokens": max_new_tokens,
-        "images": images,
+        "frames": frames,
     }
+
+
+def _build_content(request: dict[str, Any]) -> list[dict[str, Any]]:
+    """Describe diagnosis rules and a chronological clip without loading the model."""
+    reasons = "\n".join([
+        "KETTLE_GRASP_FAILED: grasp/lift was attempted but the kettle was not securely lifted with the gripper",
+        "KETTLE_TIPPED_OVER: the kettle is visibly tipped over",
+        "KETTLE_PLACEMENT_MISALIGNED: placement was attempted but the kettle is off the center of the green plate",
+        "NO_CLEAR_FAILURE: clear positive evidence of normal task progress or successful placement",
+        "UNCERTAIN_FAILURE: an intervention was triggered but the visual cause is not established",
+    ])
+    languages = "\n".join(f"{key}: {value}" for key, value in RECOVERY_LANGUAGES.items())
+    prompt = (
+        "你是机器人把水壶放到绿色盘子中间任务的失败原因分析器。"
+        "VLAC/SAM2 已触发干预；只分析原因和选择恢复指令，不重新决定是否触发。\n"
+        f"原始任务：{request['task']}\n"
+        f"触发事件上下文：{json.dumps(request['trigger_events'], ensure_ascii=False)}\n"
+        "输入是按时间排序的近期 head 图像序列，每帧附 episode 时间。"
+        "必须沿整段序列追踪水壶的位置、底部是否离开桌面、姿态及其与夹爪和绿色盘子的关系。"
+        "重点判断水壶是否随着夹爪一起抬升、是否仍留在抓取前的位置；不能只比较首尾画面或泛泛描述画面有无变化。\n"
+        "场景 A：VLAC 长期无进展或进展回退。检查序列是否出现夹爪接近/尝试夹取水壶后抬升或退回，"
+        "而水壶仍在原处、仍受桌面支撑、没有随夹爪被稳定提起。若这些证据清楚，判为 KETTLE_GRASP_FAILED，"
+        "选择 REGRASP_KETTLE_FROM_ABOVE。夹爪离开而水壶未离开原位就是重要失败证据，"
+        "不能因为水壶位置未变就说没有失败。若清楚看到提起后脱离夹爪并落回桌面，且水壶直立，"
+        "也使用该重新抓取指令，并在 evidence 中说明滑落。"
+        "仅有 VLAC 停滞告警或静止水壶、没有看到抓取尝试，不能强行断言抓取失败；"
+        "短暂等待、遮挡或序列未覆盖抓取动作时应为 UNCERTAIN_FAILURE。\n"
+        "场景 B：观察到水壶姿态异常。无论由哪种事件触发，检查水壶是否侧倒、横躺、底部不再正常支撑，"
+        "并用序列判断翻倒过程或持续侧倒姿态。明确翻倒时判为 KETTLE_TIPPED_OVER，"
+        "选择 UPRIGHT_KETTLE_THEN_REGRASP；不能把倾斜视角、遮挡、正常抓持倾斜误判成侧倒。"
+        "明确侧倒优先于重新抓取或调整放置，因为必须先扶正。此场景是视觉诊断分支，不代表新增姿态触发器。\n"
+        "场景 C：SAM2 判断放置偏移。结合 placement_misaligned 事件及序列，检查是否已发生放下/松爪，"
+        "水壶是否落在盘外或偏离绿色盘子中心；证据支持时判为 KETTLE_PLACEMENT_MISALIGNED，"
+        "选择 REGRASP_KETTLE_AND_REPLACE_ON_PLATE。若水壶仍在原抓取位置且有空抓证据，应按场景 A，"
+        "不能仅因物体尚未到盘子上就判断放置失败。placement_tracking_lost 只表示定位丢失，"
+        "不等于放置偏移；仍在搬运途中、盘子被遮挡或图像与检测冲突且无法辨别时为 UNCERTAIN_FAILURE。\n"
+        "三类场景必须由可见证据区分，告警只提供上下文。图像平面上的高度变化本身不证明实际抬升。"
+        "序列太短、物体/夹爪不可见或动作阶段不明时保留不确定，不能编造抓取动作。"
+        "NO_CLEAR_FAILURE 仅用于有明确正常进展或成功放置的正面证据，"
+        "不能以‘前后画面没变’或‘没有看到翻倒’作为该结论。\n"
+        f"固定失败原因 ID：\n{reasons}\n"
+        f"固定恢复 language ID 和英文文本（只能选择 ID，不得改写文本）：\n{languages}\n"
+        "KETTLE_GRASP_FAILED 必须对应 REGRASP_KETTLE_FROM_ABOVE；"
+        "KETTLE_TIPPED_OVER 必须对应 UPRIGHT_KETTLE_THEN_REGRASP；"
+        "KETTLE_PLACEMENT_MISALIGNED 必须对应 REGRASP_KETTLE_AND_REPLACE_ON_PLATE。"
+        "NO_CLEAR_FAILURE 或 UNCERTAIN_FAILURE 的 recovery_language_id 必须为 null，failure_detected 必须为 false。"
+        "只输出单个 JSON 对象，不要 Markdown，字段为：failure_detected (boolean), failure_reason_id, "
+        "recovery_language_id (string or null), confidence (0到1), evidence (简短中文，"
+        "说明关键帧时间、水壶位置/姿态与夹爪或盘子的关系，证据不足时说明缺失什么)。"
+    )
+    content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+    for index, frame in enumerate(request["frames"], start=1):
+        content.extend([
+            {"type": "text", "text": f"head 第 {index}/{len(request['frames'])} 帧，episode t={frame['elapsed_s']:.3f}s："},
+            {"type": "image", "image": _decode_image(frame["image"])},
+        ])
+    return content
 
 
 def _decode_image(encoded: str) -> Image.Image:
@@ -171,7 +220,7 @@ def _decode_image(encoded: str) -> Image.Image:
         raise ValueError("invalid image payload") from exc
 
 
-def _parse_and_validate(text: str, option_count: int) -> dict[str, Any]:
+def _parse_and_validate(text: str) -> dict[str, Any]:
     candidate = text.strip()
     if candidate.startswith("```"):
         candidate = re.sub(r"^```(?:json)?\s*|\s*```$", "", candidate, flags=re.IGNORECASE)
@@ -188,26 +237,25 @@ def _parse_and_validate(text: str, option_count: int) -> dict[str, Any]:
     if result is None:
         raise ValueError("model response did not contain a JSON object")
     detected = result.get("failure_detected")
-    reason = result.get("failure_reason")
-    index = result.get("recovery_language_index")
+    reason_id = result.get("failure_reason_id")
+    language_id = result.get("recovery_language_id")
     confidence = result.get("confidence")
     evidence = result.get("evidence", "")
-    if not isinstance(detected, bool) or reason not in _ALLOWED_REASONS:
+    if not isinstance(detected, bool) or reason_id not in FAILURE_REASONS:
         raise ValueError("model returned invalid detection fields")
-    if index is not None and (not isinstance(index, int) or isinstance(index, bool)):
-        raise ValueError("model returned invalid recovery_language_index")
-    if detected and (index is None or not 0 <= index < option_count):
-        raise ValueError("model selected an out-of-range recovery language")
-    if not detected and index is not None:
-        raise ValueError("model must return null language index when no failure is detected")
+    if detected:
+        if reason_id not in REASON_TO_LANGUAGE or language_id != REASON_TO_LANGUAGE[reason_id]:
+            raise ValueError("model returned an invalid reason/language mapping")
+    elif reason_id not in {"NO_CLEAR_FAILURE", "UNCERTAIN_FAILURE"} or language_id is not None:
+        raise ValueError("non-failure response must use a null recovery language")
     if not isinstance(confidence, (int, float)) or isinstance(confidence, bool) or not 0 <= confidence <= 1:
         raise ValueError("model returned invalid confidence")
     if not isinstance(evidence, str):
         raise ValueError("model returned invalid evidence")
     return {
         "failure_detected": detected,
-        "failure_reason": reason,
-        "recovery_language_index": index,
+        "failure_reason_id": reason_id,
+        "recovery_language_id": language_id,
         "confidence": float(confidence),
         "evidence": evidence,
     }

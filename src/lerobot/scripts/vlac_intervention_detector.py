@@ -15,6 +15,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -321,6 +322,7 @@ class VLACInterventionDetector:
         self._last_warning_t = float("-inf")
         self._value_monitor = ValueMonitor(config)
         self._alert_times: dict[str, float] = {}
+        self._intervention_events: deque[dict[str, Any]] = deque()
         self._value_state = None
         self._completion_stage = 1
         self._stage1_latched = not config.staged_completion_enabled
@@ -441,6 +443,7 @@ class VLACInterventionDetector:
         self._reset_evidence()
         self._last_alert_t = float("-inf")
         self._alert_times.clear()
+        self._intervention_events.clear()
         try:
             self._jobs.get_nowait()
         except queue.Empty:
@@ -484,6 +487,11 @@ class VLACInterventionDetector:
         self._invalidate(preserve_placement_target=False)
         self._active = False
 
+    def drain_intervention_events(self) -> list[dict[str, Any]]:
+        events = list(self._intervention_events)
+        self._intervention_events.clear()
+        return events
+
     def update(self, observation: dict, *, policy_active: bool) -> None:
         if self._failure is not None:
             if not self._failure_reported:
@@ -506,7 +514,21 @@ class VLACInterventionDetector:
             self.submit(frame, now)
             self.poll_results(now)
         if self._placement is not None:
+            placement_state_before = self._placement.monitor.state
             self._placement.update(frame, now)
+            placement_state_after = self._placement.monitor.state
+            if placement_state_after in {"fail", "tracking_lost"} and placement_state_before != placement_state_after:
+                reason = (
+                    "SAM2 detected that the kettle is not centered on the green plate."
+                    if placement_state_after == "fail"
+                    else "SAM2 lost localization while verifying the kettle placement on the green plate."
+                )
+                self._queue_intervention(
+                    "sam2",
+                    "placement_misaligned" if placement_state_after == "fail" else "placement_tracking_lost",
+                    reason,
+                    now,
+                )
 
     def submit(self, frame: np.ndarray, now: float) -> None:
         if self._previous is not None and now - self._previous_t < self.config.sample_interval_s:
@@ -576,7 +598,7 @@ class VLACInterventionDetector:
                 reason = f"连续 {self._negative_streak} 次判断任务进展倒退 (score={score:+.2f})"
             if needs_help and now - self._last_alert_t >= self.config.alert_cooldown_s:
                 self._last_alert_t = now
-                LOGGER.warning("需要人工干预：VLAC %s。", reason)
+                self._queue_intervention("vlac", "negative_progress", reason, now)
 
     def _poll_value(self, result: dict, now: float, age: float) -> None:
         if age < 0 or age > self.config.max_result_age_s or result["type"] != "value":
@@ -789,7 +811,7 @@ class VLACInterventionDetector:
                 continue
             if now - self._alert_times.get(kind, float("-inf")) >= self.config.alert_cooldown_s:
                 self._alert_times[kind] = now
-                LOGGER.warning("需要人工干预：%s。", reason)
+                self._queue_intervention("vlac", kind, reason, now)
 
     def _poll_staged_value(self, result: dict, now: float) -> None:
         """Strict Robometer-style stage sequencing using VLAC stage values."""
@@ -1034,7 +1056,21 @@ class VLACInterventionDetector:
     def _alert(self, kind: str, reason: str, now: float) -> None:
         if now - self._alert_times.get(kind, float("-inf")) >= self.config.alert_cooldown_s:
             self._alert_times[kind] = now
-            LOGGER.warning("需要人工干预：%s", reason)
+            self._queue_intervention("vlac", kind, reason, now)
+
+    def _queue_intervention(self, source: str, kind: str, reason: str, now: float) -> None:
+        """Log and publish one detector decision for the Recovery VLM path."""
+        log_message = f"需要人工干预：{source.upper()} {reason}"
+        LOGGER.warning("%s。", log_message)
+        self._intervention_events.append({
+            "source": source,
+            "kind": kind,
+            "reason": reason,
+            "log": f"{log_message}。",
+            "timestamp": now,
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "episode_id": self._episode_id,
+        })
 
     def _warn(self, message: str, now: float) -> None:
         if now - self._last_warning_t >= 10.0:

@@ -272,14 +272,8 @@ def record_loop(
         # Get robot observation
         obs = robot.get_observation()
 
-        # Advisory Qwen monitor reuses the frames already captured by the robot cameras.
-        if recovery_vlm_monitor is not None:
-            try:
-                recovery_vlm_monitor.update(obs)
-            except Exception:
-                logging.exception("Recovery VLM sampling failed; recording continues.")
-
         # The monitor only consumes existing RGB observations; it never opens a camera.
+        intervention_events = []
         if vlac_detector is not None:
             vlac_detector.update(
                 obs,
@@ -290,6 +284,17 @@ def record_loop(
                     and not (intervention_enabled and intervention_state == INTERVENTION_STATE_ACTIVE)
                 ),
             )
+            drain_events = getattr(vlac_detector, "drain_intervention_events", None)
+            if callable(drain_events):
+                intervention_events = drain_events()
+
+        # Advisory Qwen monitor reuses the frames already captured by the robot cameras and
+        # only analyzes a recent head clip when VLAC/SAM2 has emitted a new intervention event.
+        if recovery_vlm_monitor is not None:
+            try:
+                recovery_vlm_monitor.update(obs, trigger_events=intervention_events)
+            except Exception:
+                logging.exception("Recovery VLM sampling failed; recording continues.")
 
         # Applies a pipeline to the raw robot observation, default is IdentityProcessor
         obs_processed = robot_observation_processor(obs)
