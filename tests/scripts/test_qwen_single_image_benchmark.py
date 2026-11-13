@@ -15,7 +15,7 @@ import qwen_single_image_benchmark as benchmark
 
 
 class SingleImageBenchmarkTests(unittest.TestCase):
-    def response(self, reason="KETTLE_GRASP_FAILED", language="REGRASP_KETTLE_FROM_ABOVE"):
+    def response(self, reason="KETTLE_GRASP_FAILED", language="GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE"):
         return {
             "objects": [{"name": "水壶", "location": "左侧桌面", "state": "直立"}],
             "spatial_relations": ["夹爪与水壶分离"],
@@ -39,7 +39,7 @@ class SingleImageBenchmarkTests(unittest.TestCase):
 
     def test_rejects_wrong_language_mapping(self):
         with self.assertRaisesRegex(ValueError, "mapping"):
-            benchmark.parse_result(json.dumps(self.response(language="UPRIGHT_KETTLE_THEN_REGRASP")))
+            benchmark.parse_result(json.dumps(self.response(language="UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE")))
 
     def test_rejects_truncated_and_invalid_observations(self):
         with self.assertRaises(ValueError):

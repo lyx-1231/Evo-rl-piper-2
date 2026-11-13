@@ -388,7 +388,7 @@ class RecoveryVLMMonitor:
         constrained = dict(result)
         constrained["failure_detected"] = True
         constrained["failure_reason_id"] = "KETTLE_PLACEMENT_MISALIGNED"
-        constrained["recovery_language_id"] = "REGRASP_KETTLE_AND_REPLACE_ON_PLATE"
+        constrained["recovery_language_id"] = "REGRASP_KETTLE_AND_CENTER_ON_PLATE"
         constrained["recovery_language"] = RECOVERY_LANGUAGES[constrained["recovery_language_id"]]
         constrained["detector_override"] = "sam2_placement_misaligned"
         constrained["vlm_failure_reason_id"] = result.get("failure_reason_id")

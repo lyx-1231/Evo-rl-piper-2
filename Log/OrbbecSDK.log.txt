@@ -45447,3 +45447,958 @@
 [11/12 22:04:56.568797][info][869438][SensorBase.cpp:53] [CP9KB5300059] SensorBase is destroyed
 [11/12 22:04:56.570309][info][869438][ObLibuvcDevicePort.cpp:87] uvc_close done.
 [11/12 22:04:56.570313][info][869438][ObLibuvcDevicePort.cpp:88] ~ObLibuvcDevicePort done
+[11/13 15:26:00.778966][info][918215][HostTimestampProvider.cpp:36] Update clock type to: realtime(0)
+[11/13 15:26:01.076050][info][918215][LinuxUsbPal.cpp:334] Create PollingDeviceWatcher!
+[11/13 15:26:01.076066][info][918215][DeviceManager.cpp:25] Current found device(s): (2)
+[11/13 15:26:01.076067][info][918215][DeviceManager.cpp:34] 	- Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300030, Connection: USB3.2
+[11/13 15:26:01.076068][info][918215][DeviceManager.cpp:34] 	- Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300059, Connection: USB3.2
+[11/13 15:26:01.076069][info][918215][DeviceManager.cpp:463] Enable net device enumeration: true
+[11/13 15:26:02.098657][info][918215][DeviceManager.cpp:25] Current device(s) list: (2)
+[11/13 15:26:02.098673][info][918215][DeviceManager.cpp:34] 	- Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300030, Connection: USB3.2
+[11/13 15:26:02.098674][info][918215][DeviceManager.cpp:34] 	- Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300059, Connection: USB3.2
+[11/13 15:26:02.099691][info][918215][G330Device.cpp:630] UVCAutoRebootOnFault=true for device: Gemini 336
+[11/13 15:26:02.100485][info][918215][DeviceBase.cpp:742] key: AppSlot,value:2
+[11/13 15:26:02.100489][info][918215][DeviceBase.cpp:742] key: HwType,value:R1
+[11/13 15:26:02.100490][info][918215][DeviceBase.cpp:742] key: HwVer,value:V1.1
+[11/13 15:26:02.100491][info][918215][DeviceBase.cpp:742] key: IspFwVer,value:20241125
+[11/13 15:26:02.100491][info][918215][DeviceBase.cpp:742] key: IspNeedVer,value:20241125
+[11/13 15:26:02.100491][info][918215][DeviceBase.cpp:742] key: PresetVer,value:1.1.9
+[11/13 15:26:02.255724][warning][918215][PropertyServer.cpp:55] [CP9KB5300030] Property not found to register callback, propertyId: 5525
+[11/13 15:26:02.255741][warning][918215][PropertyServer.cpp:55] [CP9KB5300030] Property not found to register callback, propertyId: 277
+[11/13 15:26:02.255837][warning][918215][PropertyConfigHandler.hpp:53] Unsupported property '223', skipping getting, return nullvalue
+[11/13 15:26:02.262178][warning][918215][PropertyConfigHandler.hpp:95] Exporting property '190' while stream is not active; the value may differ from what will be applied after streaming starts
+[11/13 15:26:02.263397][warning][918215][PresetHandler.cpp:337] Exporting ROI property '1061' while stream is not active; the value may differ from what will be applied after streaming starts
+[11/13 15:26:02.263931][warning][918215][PresetHandler.cpp:710] Exporting disparity search properties while stream is not active; the values may differ from what will be applied after streaming starts
+[11/13 15:26:02.264854][warning][918215][PropertyConfigHandler.hpp:53] Unsupported property '5525', skipping getting, return nullvalue
+[11/13 15:26:02.282617][warning][918215][PropertyConfigHandler.hpp:95] Exporting property '189' while stream is not active; the value may differ from what will be applied after streaming starts
+[11/13 15:26:02.283304][warning][918215][PropertyConfigHandler.hpp:53] Unsupported property '259', skipping getting, return nullvalue
+[11/13 15:26:02.283314][warning][918215][PropertyConfigHandler.hpp:53] Unsupported property '277', skipping getting, return nullvalue
+[11/13 15:26:02.283464][warning][918215][PresetHandler.cpp:337] Exporting ROI property '1060' while stream is not active; the value may differ from what will be applied after streaming starts
+[11/13 15:26:02.283579][info][918215][DeviceManager.cpp:200] Device created successfully! Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300030 FW: 1.4.60
+[11/13 15:26:02.283736][info][918215][Pipeline.cpp:54] [CP9KB5300030] Pipeline created with device: {name: Gemini 336, sn: CP9KB5300030}, @0x6414ABAAAAF0
+[11/13 15:26:02.284058][info][918215][Pipeline.cpp:228] [CP9KB5300030] Check and set config done!
+[11/13 15:26:02.284187][info][918215][Pipeline.cpp:266] [CP9KB5300030] Try to start streams!
+[11/13 15:26:02.284192][info][918215][VideoSensor.cpp:61] [CP9KB5300030] Try to start stream: {type: Color, format: MJPG, width: 640, height: 480, fps: 30}
+[11/13 15:26:02.284199][info][918215][SensorBase.cpp:216] [CP9KB5300030] Stream state changed from STOPPED to STARTING@Color
+[11/13 15:26:02.284201][info][918215][VideoSensor.cpp:130] [CP9KB5300030] Start backend stream: {type: Color, format: MJPG, width: 640, height: 480, fps: 30}
+[11/13 15:26:02.284849][info][918215][Pipeline.cpp:293] [CP9KB5300030] Start streams done!
+[11/13 15:26:02.284850][info][918215][Pipeline.cpp:250] [CP9KB5300030] Pipeline start done!
+[11/13 15:26:02.785065][warning][918751][Pipeline.cpp:335] [CP9KB5300030] Wait for frame timeout, you can try to increase the wait time! current timeout=500
+[11/13 15:26:02.828370][info][918749][SensorBase.cpp:216] [CP9KB5300030] Stream state changed from STARTING to STREAMING@Color
+[11/13 15:26:03.297822][info][918215][G330Device.cpp:630] UVCAutoRebootOnFault=true for device: Gemini 336
+[11/13 15:26:03.298631][info][918215][DeviceBase.cpp:742] key: AppSlot,value:2
+[11/13 15:26:03.298637][info][918215][DeviceBase.cpp:742] key: HwType,value:R1
+[11/13 15:26:03.298638][info][918215][DeviceBase.cpp:742] key: HwVer,value:V1.1
+[11/13 15:26:03.298638][info][918215][DeviceBase.cpp:742] key: IspFwVer,value:20241125
+[11/13 15:26:03.298639][info][918215][DeviceBase.cpp:742] key: IspNeedVer,value:20241125
+[11/13 15:26:03.298639][info][918215][DeviceBase.cpp:742] key: PresetVer,value:1.1.9
+[11/13 15:26:03.453466][warning][918215][PropertyServer.cpp:55] [CP9KB5300059] Property not found to register callback, propertyId: 5525
+[11/13 15:26:03.453489][warning][918215][PropertyServer.cpp:55] [CP9KB5300059] Property not found to register callback, propertyId: 277
+[11/13 15:26:03.453576][warning][918215][PropertyConfigHandler.hpp:53] Unsupported property '223', skipping getting, return nullvalue
+[11/13 15:26:03.476334][warning][918215][PropertyConfigHandler.hpp:95] Exporting property '190' while stream is not active; the value may differ from what will be applied after streaming starts
+[11/13 15:26:03.477476][warning][918215][PresetHandler.cpp:337] Exporting ROI property '1061' while stream is not active; the value may differ from what will be applied after streaming starts
+[11/13 15:26:03.477951][warning][918215][PresetHandler.cpp:710] Exporting disparity search properties while stream is not active; the values may differ from what will be applied after streaming starts
+[11/13 15:26:03.478773][warning][918215][PropertyConfigHandler.hpp:53] Unsupported property '5525', skipping getting, return nullvalue
+[11/13 15:26:03.518884][warning][918215][PropertyConfigHandler.hpp:95] Exporting property '189' while stream is not active; the value may differ from what will be applied after streaming starts
+[11/13 15:26:03.519548][warning][918215][PropertyConfigHandler.hpp:53] Unsupported property '259', skipping getting, return nullvalue
+[11/13 15:26:03.519551][warning][918215][PropertyConfigHandler.hpp:53] Unsupported property '277', skipping getting, return nullvalue
+[11/13 15:26:03.519706][warning][918215][PresetHandler.cpp:337] Exporting ROI property '1060' while stream is not active; the value may differ from what will be applied after streaming starts
+[11/13 15:26:03.519811][info][918215][DeviceManager.cpp:200] Device created successfully! Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300059 FW: 1.4.60
+[11/13 15:26:03.520051][info][918215][Pipeline.cpp:54] [CP9KB5300059] Pipeline created with device: {name: Gemini 336, sn: CP9KB5300059}, @0x6414AE766150
+[11/13 15:26:03.520453][info][918215][Pipeline.cpp:228] [CP9KB5300059] Check and set config done!
+[11/13 15:26:03.520596][info][918215][Pipeline.cpp:266] [CP9KB5300059] Try to start streams!
+[11/13 15:26:03.520602][info][918215][VideoSensor.cpp:61] [CP9KB5300059] Try to start stream: {type: Color, format: MJPG, width: 640, height: 480, fps: 30}
+[11/13 15:26:03.520609][info][918215][SensorBase.cpp:216] [CP9KB5300059] Stream state changed from STOPPED to STARTING@Color
+[11/13 15:26:03.520612][info][918215][VideoSensor.cpp:130] [CP9KB5300059] Start backend stream: {type: Color, format: MJPG, width: 640, height: 480, fps: 30}
+[11/13 15:26:03.521273][info][918215][Pipeline.cpp:293] [CP9KB5300059] Start streams done!
+[11/13 15:26:03.521274][info][918215][Pipeline.cpp:250] [CP9KB5300059] Pipeline start done!
+[11/13 15:26:04.021806][warning][918800][Pipeline.cpp:335] [CP9KB5300059] Wait for frame timeout, you can try to increase the wait time! current timeout=500
+[11/13 15:26:04.060353][info][918798][SensorBase.cpp:216] [CP9KB5300059] Stream state changed from STARTING to STREAMING@Color
+[11/13 15:26:07.840399][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=30.169830fps
+[11/13 15:26:07.840470][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=30.169830fps
+[11/13 15:26:09.072292][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=30.163803fps
+[11/13 15:26:09.072365][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=30.163803fps
+[11/13 15:26:12.851912][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:26:12.851968][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:26:14.083545][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:26:14.083614][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:26:14.756210][warning][918749][VideoSensor.cpp:214] [CP9KB5300030] This frame will be dropped because jpg format verification failure! @Color
+[11/13 15:26:17.862850][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:26:17.862904][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.764282fps
+[11/13 15:26:19.094392][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:26:19.094464][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:26:22.873386][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:26:22.873443][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:26:24.104825][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:26:24.104905][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:26:27.883554][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:26:27.883615][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:26:29.114813][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:26:29.114853][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:26:32.893733][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.958059fps
+[11/13 15:26:32.893868][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:26:34.124915][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:26:34.125096][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:26:37.902833][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:26:37.902880][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:26:39.134398][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:26:39.134515][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:26:42.912133][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:26:42.912172][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:26:44.143218][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:26:44.143283][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:26:47.921346][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:26:47.921450][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:26:49.152214][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:26:49.152331][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:26:52.930123][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:26:52.930202][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:26:54.161073][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:26:54.161135][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:26:57.938949][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:26:57.939127][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:26:59.169789][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:26:59.169842][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:27:02.947593][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:02.947692][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:27:04.178342][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:04.178439][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:27:07.956196][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:07.956284][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:27:09.186814][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:09.186850][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:27:12.964530][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:27:12.964591][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:27:14.195269][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:27:14.195363][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:27:17.972840][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:17.972896][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:27:19.203577][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:19.203668][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:27:22.981115][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:22.981169][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:27:24.211868][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:24.211943][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:27:27.989363][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:27.989430][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:27:29.220041][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:29.220108][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:27:32.997545][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:27:32.997611][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:27:34.228168][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:27:34.228237][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:27:38.006122][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:38.006423][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.958059fps
+[11/13 15:27:39.236286][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:39.236353][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:27:43.013859][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:43.013966][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:27:44.244371][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:44.244432][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:27:48.021906][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:48.021964][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:27:49.252457][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:49.252531][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:27:53.029922][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:27:53.029983][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:27:54.260451][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:27:54.260505][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:27:58.037812][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:58.037863][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:27:59.268234][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:27:59.268303][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:28:03.045503][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:28:03.045553][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:28:04.275898][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:28:04.275976][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:28:08.053157][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:28:08.053212][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:28:09.283538][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:28:09.283604][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:28:13.060895][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:28:13.060966][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:28:14.291337][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:28:14.291459][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:28:18.068619][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:28:18.068669][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:28:19.298954][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:28:19.299056][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:28:23.076365][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:28:23.076438][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:28:24.306604][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:28:24.306669][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:28:28.084044][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:28:28.084109][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:28:29.316230][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.958059fps
+[11/13 15:28:29.316718][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.952078fps
+[11/13 15:28:33.091816][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:28:33.091878][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:28:34.322444][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:28:34.322687][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.976019fps
+[11/13 15:28:38.099573][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:28:38.099610][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:28:39.329788][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:28:39.329850][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:28:43.107334][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:28:43.107393][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:28:44.337586][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:28:44.337671][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:28:48.115811][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:28:48.116060][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.958059fps
+[11/13 15:28:49.345337][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:28:49.345408][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:28:53.122956][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:28:53.123034][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:28:54.353094][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:28:54.353171][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:28:58.130694][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:28:58.130748][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:28:59.360816][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:28:59.360895][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:29:03.138516][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:03.138561][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:29:04.368688][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:04.368786][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:29:08.146293][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:08.146345][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:29:09.376460][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:29:09.376531][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:29:13.154088][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:13.154137][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:29:14.384196][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:14.384267][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:29:18.161916][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:29:18.161967][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:29:19.391990][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:19.392055][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:29:23.169767][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:23.169817][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:29:24.399828][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:24.399973][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:29:28.177566][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:28.177618][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:29:29.407602][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:29:29.407648][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:29:33.185381][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:33.185441][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:29:34.415428][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:34.415495][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:29:38.193250][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:29:38.193323][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:29:39.423659][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:39.423783][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:29:43.201171][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:43.201327][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:29:44.431658][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:44.432045][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.958059fps
+[11/13 15:29:48.209000][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:48.209070][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:29:49.438907][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:29:49.438976][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:29:53.216771][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:53.216814][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:29:54.446747][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:54.446901][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:29:58.224643][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:58.224792][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:29:59.454682][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:29:59.454762][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:03.232455][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:30:03.232523][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:30:04.462289][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:04.462353][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:08.240299][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:08.240343][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:09.470170][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:30:09.470250][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:30:13.248120][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:13.248160][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:14.477987][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:14.478041][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:18.255955][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:30:18.256020][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:19.485711][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:19.485762][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:23.263970][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:23.264040][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:24.493642][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:24.493711][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:28.271749][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:28.271809][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:30:29.501551][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:30:29.501621][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:30:33.279520][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:33.279582][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:34.509340][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:34.509484][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:38.287409][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:38.287471][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:39.517167][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:39.517235][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:43.295270][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:30:43.295338][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:30:44.525042][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:44.525128][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:48.303137][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:48.303204][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:49.532817][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:30:49.532928][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:30:53.311008][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:53.311092][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:54.540657][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:54.540724][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:58.319283][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:58.319359][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:30:59.548541][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:30:59.548664][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:31:03.327063][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:03.327230][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:31:04.556480][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:04.556690][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:31:08.334594][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:31:08.334661][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:31:09.564239][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:31:09.564344][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:31:13.342466][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:13.342524][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:31:14.572057][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:14.572123][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:31:18.350334][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:18.350392][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:31:19.579865][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:19.579942][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:31:23.358169][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:31:23.358220][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:31:24.587719][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:31:24.587801][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:31:28.366067][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:28.366132][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:31:29.595567][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:29.595630][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:31:33.373967][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:33.374069][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:31:34.603936][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:34.604238][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.958059fps
+[11/13 15:31:38.381859][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:38.382090][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:31:39.611322][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:39.611423][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:31:43.389663][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:43.389743][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:31:44.619115][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:31:44.619185][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:31:48.397761][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:31:48.397905][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:31:49.626993][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:49.627060][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:31:53.405414][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:53.405474][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:31:54.634766][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:54.634850][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:31:58.413258][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:58.413310][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:31:59.642702][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:31:59.642795][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:32:03.421165][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:32:03.421246][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:32:04.650718][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:32:04.650797][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:32:08.429245][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:32:08.429420][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:32:09.658608][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:32:09.658794][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:32:13.423849][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:32:13.423989][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:32:14.619370][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:32:14.619514][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:32:18.321463][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:32:18.321514][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:32:19.532741][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:32:19.532801][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:32:23.270047][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:32:23.270123][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:32:24.489483][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:32:24.489554][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:32:28.245197][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:32:28.245269][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:32:29.468776][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:32:29.468848][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:32:33.233916][info][918749][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:32:33.233974][info][918752][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:32:34.459711][info][918798][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:32:34.459783][info][918801][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:32:34.499946][info][918215][Pipeline.cpp:367] [CP9KB5300030] Try to stop pipeline!
+[11/13 15:32:34.499955][info][918215][Pipeline.cpp:343] [CP9KB5300030] Try to stop streams!
+[11/13 15:32:34.499975][info][918215][SensorBase.cpp:216] [CP9KB5300030] Stream state changed from STREAMING to STOPPING@Color
+[11/13 15:32:34.539704][info][918215][SensorBase.cpp:216] [CP9KB5300030] Stream state changed from STOPPING to STOPPED@Color
+[11/13 15:32:34.539820][info][918215][Pipeline.cpp:357] [CP9KB5300030] Sensor stream stopped, sensorType=Color
+[11/13 15:32:34.539822][info][918215][Pipeline.cpp:363] [CP9KB5300030] Stop streams done!
+[11/13 15:32:34.539991][info][918215][Pipeline.cpp:393] [CP9KB5300030] Stop pipeline done!
+[11/13 15:32:34.540028][info][918215][Pipeline.cpp:65] [CP9KB5300030] Pipeline destroyed! @0x6414ABAAAAF0
+[11/13 15:32:34.540477][info][918215][SensorBase.cpp:53] [CP9KB5300030] SensorBase is destroyed
+[11/13 15:32:34.541253][info][918215][ObLibuvcDevicePort.cpp:87] uvc_close done.
+[11/13 15:32:34.541256][info][918215][ObLibuvcDevicePort.cpp:88] ~ObLibuvcDevicePort done
+[11/13 15:32:34.541457][info][918215][SensorBase.cpp:53] [CP9KB5300030] SensorBase is destroyed
+[11/13 15:32:34.543286][info][918215][ObLibuvcDevicePort.cpp:87] uvc_close done.
+[11/13 15:32:34.543292][info][918215][ObLibuvcDevicePort.cpp:88] ~ObLibuvcDevicePort done
+[11/13 15:32:34.560518][info][918215][Pipeline.cpp:367] [CP9KB5300059] Try to stop pipeline!
+[11/13 15:32:34.560523][info][918215][Pipeline.cpp:343] [CP9KB5300059] Try to stop streams!
+[11/13 15:32:34.560538][info][918215][SensorBase.cpp:216] [CP9KB5300059] Stream state changed from STREAMING to STOPPING@Color
+[11/13 15:32:34.599737][info][918215][SensorBase.cpp:216] [CP9KB5300059] Stream state changed from STOPPING to STOPPED@Color
+[11/13 15:32:34.599827][info][918215][Pipeline.cpp:357] [CP9KB5300059] Sensor stream stopped, sensorType=Color
+[11/13 15:32:34.599829][info][918215][Pipeline.cpp:363] [CP9KB5300059] Stop streams done!
+[11/13 15:32:34.599953][info][918215][Pipeline.cpp:393] [CP9KB5300059] Stop pipeline done!
+[11/13 15:32:34.599989][info][918215][Pipeline.cpp:65] [CP9KB5300059] Pipeline destroyed! @0x6414AE766150
+[11/13 15:32:34.600391][info][918215][SensorBase.cpp:53] [CP9KB5300059] SensorBase is destroyed
+[11/13 15:32:34.601208][info][918215][ObLibuvcDevicePort.cpp:87] uvc_close done.
+[11/13 15:32:34.601212][info][918215][ObLibuvcDevicePort.cpp:88] ~ObLibuvcDevicePort done
+[11/13 15:32:34.601423][info][918215][SensorBase.cpp:53] [CP9KB5300059] SensorBase is destroyed
+[11/13 15:32:34.602862][info][918215][ObLibuvcDevicePort.cpp:87] uvc_close done.
+[11/13 15:32:34.602866][info][918215][ObLibuvcDevicePort.cpp:88] ~ObLibuvcDevicePort done
+[11/13 15:40:34.627207][info][924961][HostTimestampProvider.cpp:36] Update clock type to: realtime(0)
+[11/13 15:40:34.923659][info][924961][LinuxUsbPal.cpp:334] Create PollingDeviceWatcher!
+[11/13 15:40:34.923669][info][924961][DeviceManager.cpp:25] Current found device(s): (2)
+[11/13 15:40:34.923671][info][924961][DeviceManager.cpp:34] 	- Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300030, Connection: USB3.2
+[11/13 15:40:34.923672][info][924961][DeviceManager.cpp:34] 	- Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300059, Connection: USB3.2
+[11/13 15:40:34.923674][info][924961][DeviceManager.cpp:463] Enable net device enumeration: true
+[11/13 15:40:35.926366][info][924961][DeviceManager.cpp:25] Current device(s) list: (2)
+[11/13 15:40:35.926381][info][924961][DeviceManager.cpp:34] 	- Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300030, Connection: USB3.2
+[11/13 15:40:35.926382][info][924961][DeviceManager.cpp:34] 	- Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300059, Connection: USB3.2
+[11/13 15:40:35.927362][info][924961][G330Device.cpp:630] UVCAutoRebootOnFault=true for device: Gemini 336
+[11/13 15:40:35.928249][info][924961][DeviceBase.cpp:742] key: AppSlot,value:2
+[11/13 15:40:35.928254][info][924961][DeviceBase.cpp:742] key: HwType,value:R1
+[11/13 15:40:35.928255][info][924961][DeviceBase.cpp:742] key: HwVer,value:V1.1
+[11/13 15:40:35.928255][info][924961][DeviceBase.cpp:742] key: IspFwVer,value:20241125
+[11/13 15:40:35.928256][info][924961][DeviceBase.cpp:742] key: IspNeedVer,value:20241125
+[11/13 15:40:35.928256][info][924961][DeviceBase.cpp:742] key: PresetVer,value:1.1.9
+[11/13 15:40:36.083226][warning][924961][PropertyServer.cpp:55] [CP9KB5300030] Property not found to register callback, propertyId: 5525
+[11/13 15:40:36.083252][warning][924961][PropertyServer.cpp:55] [CP9KB5300030] Property not found to register callback, propertyId: 277
+[11/13 15:40:36.083342][warning][924961][PropertyConfigHandler.hpp:53] Unsupported property '223', skipping getting, return nullvalue
+[11/13 15:40:36.089480][warning][924961][PropertyConfigHandler.hpp:95] Exporting property '190' while stream is not active; the value may differ from what will be applied after streaming starts
+[11/13 15:40:36.090616][warning][924961][PresetHandler.cpp:337] Exporting ROI property '1061' while stream is not active; the value may differ from what will be applied after streaming starts
+[11/13 15:40:36.091092][warning][924961][PresetHandler.cpp:710] Exporting disparity search properties while stream is not active; the values may differ from what will be applied after streaming starts
+[11/13 15:40:36.091863][warning][924961][PropertyConfigHandler.hpp:53] Unsupported property '5525', skipping getting, return nullvalue
+[11/13 15:40:36.110328][warning][924961][PropertyConfigHandler.hpp:95] Exporting property '189' while stream is not active; the value may differ from what will be applied after streaming starts
+[11/13 15:40:36.111111][warning][924961][PropertyConfigHandler.hpp:53] Unsupported property '259', skipping getting, return nullvalue
+[11/13 15:40:36.111115][warning][924961][PropertyConfigHandler.hpp:53] Unsupported property '277', skipping getting, return nullvalue
+[11/13 15:40:36.111278][warning][924961][PresetHandler.cpp:337] Exporting ROI property '1060' while stream is not active; the value may differ from what will be applied after streaming starts
+[11/13 15:40:36.111405][info][924961][DeviceManager.cpp:200] Device created successfully! Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300030 FW: 1.4.60
+[11/13 15:40:36.111712][info][924961][Pipeline.cpp:54] [CP9KB5300030] Pipeline created with device: {name: Gemini 336, sn: CP9KB5300030}, @0x5D9B8155E0F0
+[11/13 15:40:36.111868][info][924961][Pipeline.cpp:228] [CP9KB5300030] Check and set config done!
+[11/13 15:40:36.112015][info][924961][Pipeline.cpp:266] [CP9KB5300030] Try to start streams!
+[11/13 15:40:36.112020][info][924961][VideoSensor.cpp:61] [CP9KB5300030] Try to start stream: {type: Color, format: MJPG, width: 640, height: 480, fps: 30}
+[11/13 15:40:36.112027][info][924961][SensorBase.cpp:216] [CP9KB5300030] Stream state changed from STOPPED to STARTING@Color
+[11/13 15:40:36.112029][info][924961][VideoSensor.cpp:130] [CP9KB5300030] Start backend stream: {type: Color, format: MJPG, width: 640, height: 480, fps: 30}
+[11/13 15:40:36.112720][info][924961][Pipeline.cpp:293] [CP9KB5300030] Start streams done!
+[11/13 15:40:36.112722][info][924961][Pipeline.cpp:250] [CP9KB5300030] Pipeline start done!
+[11/13 15:40:36.612901][warning][925494][Pipeline.cpp:335] [CP9KB5300030] Wait for frame timeout, you can try to increase the wait time! current timeout=500
+[11/13 15:40:36.663306][info][925492][SensorBase.cpp:216] [CP9KB5300030] Stream state changed from STARTING to STREAMING@Color
+[11/13 15:40:37.134279][info][924961][G330Device.cpp:630] UVCAutoRebootOnFault=true for device: Gemini 336
+[11/13 15:40:37.135070][info][924961][DeviceBase.cpp:742] key: AppSlot,value:2
+[11/13 15:40:37.135073][info][924961][DeviceBase.cpp:742] key: HwType,value:R1
+[11/13 15:40:37.135073][info][924961][DeviceBase.cpp:742] key: HwVer,value:V1.1
+[11/13 15:40:37.135074][info][924961][DeviceBase.cpp:742] key: IspFwVer,value:20241125
+[11/13 15:40:37.135074][info][924961][DeviceBase.cpp:742] key: IspNeedVer,value:20241125
+[11/13 15:40:37.135075][info][924961][DeviceBase.cpp:742] key: PresetVer,value:1.1.9
+[11/13 15:40:37.289948][warning][924961][PropertyServer.cpp:55] [CP9KB5300059] Property not found to register callback, propertyId: 5525
+[11/13 15:40:37.289969][warning][924961][PropertyServer.cpp:55] [CP9KB5300059] Property not found to register callback, propertyId: 277
+[11/13 15:40:37.290052][warning][924961][PropertyConfigHandler.hpp:53] Unsupported property '223', skipping getting, return nullvalue
+[11/13 15:40:37.313154][warning][924961][PropertyConfigHandler.hpp:95] Exporting property '190' while stream is not active; the value may differ from what will be applied after streaming starts
+[11/13 15:40:37.314474][warning][924961][PresetHandler.cpp:337] Exporting ROI property '1061' while stream is not active; the value may differ from what will be applied after streaming starts
+[11/13 15:40:37.314982][warning][924961][PresetHandler.cpp:710] Exporting disparity search properties while stream is not active; the values may differ from what will be applied after streaming starts
+[11/13 15:40:37.315853][warning][924961][PropertyConfigHandler.hpp:53] Unsupported property '5525', skipping getting, return nullvalue
+[11/13 15:40:37.357954][warning][924961][PropertyConfigHandler.hpp:95] Exporting property '189' while stream is not active; the value may differ from what will be applied after streaming starts
+[11/13 15:40:37.358681][warning][924961][PropertyConfigHandler.hpp:53] Unsupported property '259', skipping getting, return nullvalue
+[11/13 15:40:37.358684][warning][924961][PropertyConfigHandler.hpp:53] Unsupported property '277', skipping getting, return nullvalue
+[11/13 15:40:37.358842][warning][924961][PresetHandler.cpp:337] Exporting ROI property '1060' while stream is not active; the value may differ from what will be applied after streaming starts
+[11/13 15:40:37.358962][info][924961][DeviceManager.cpp:200] Device created successfully! Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300059 FW: 1.4.60
+[11/13 15:40:37.359351][info][924961][Pipeline.cpp:54] [CP9KB5300059] Pipeline created with device: {name: Gemini 336, sn: CP9KB5300059}, @0x5D9B7BB17E50
+[11/13 15:40:37.359450][info][924961][Pipeline.cpp:228] [CP9KB5300059] Check and set config done!
+[11/13 15:40:37.359583][info][924961][Pipeline.cpp:266] [CP9KB5300059] Try to start streams!
+[11/13 15:40:37.359586][info][924961][VideoSensor.cpp:61] [CP9KB5300059] Try to start stream: {type: Color, format: MJPG, width: 640, height: 480, fps: 30}
+[11/13 15:40:37.359592][info][924961][SensorBase.cpp:216] [CP9KB5300059] Stream state changed from STOPPED to STARTING@Color
+[11/13 15:40:37.359594][info][924961][VideoSensor.cpp:130] [CP9KB5300059] Start backend stream: {type: Color, format: MJPG, width: 640, height: 480, fps: 30}
+[11/13 15:40:37.360287][info][924961][Pipeline.cpp:293] [CP9KB5300059] Start streams done!
+[11/13 15:40:37.360287][info][924961][Pipeline.cpp:250] [CP9KB5300059] Pipeline start done!
+[11/13 15:40:37.860545][warning][925543][Pipeline.cpp:335] [CP9KB5300059] Wait for frame timeout, you can try to increase the wait time! current timeout=500
+[11/13 15:40:37.894716][info][925541][SensorBase.cpp:216] [CP9KB5300059] Stream state changed from STARTING to STREAMING@Color
+[11/13 15:40:41.686850][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=30.163803fps
+[11/13 15:40:41.686919][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=30.163803fps
+[11/13 15:40:42.917025][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=30.169830fps
+[11/13 15:40:42.917070][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=30.163803fps
+[11/13 15:40:46.705797][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:40:46.705860][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:40:47.935112][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:40:47.935162][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:40:51.721398][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:40:51.721458][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:40:52.949979][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:40:52.950046][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:40:56.734550][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:40:56.734601][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:40:57.962522][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:40:57.962576][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:01.745889][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:01.745971][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:02.973582][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:02.973651][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:06.755928][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:06.755989][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:07.983345][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:41:07.983420][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:41:11.765103][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:11.765166][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:12.992271][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:12.992308][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:16.773532][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:41:16.773577][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:41:18.000619][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:18.000682][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:21.781530][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:21.781602][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:23.008538][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:23.008644][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:26.789185][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:26.789244][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:28.016012][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:41:28.016057][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:41:31.796591][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:31.796657][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:33.023293][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:33.023355][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:36.795472][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:41:36.795560][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:38.010425][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:38.010486][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:41.759922][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:41.759977][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:41:42.977916][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:41:42.977981][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:46.735202][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:46.735278][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:47.955213][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:47.955277][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:41:51.718020][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:51.718078][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:52.939676][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:52.939736][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:56.706601][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:41:56.706657][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:41:57.929253][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:41:57.929305][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:01.699093][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:01.699158][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:42:02.922559][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:42:02.922616][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:42:06.694632][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:06.694735][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:07.918721][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:07.918785][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:11.692273][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:11.692348][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:12.916735][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:12.916778][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:16.691475][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:42:16.691530][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:17.916301][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:17.916385][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:21.691782][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:21.691846][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:42:22.916815][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:42:22.916905][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:26.692911][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:26.692968][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:27.918255][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:27.918352][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:42:31.694635][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:31.694699][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:32.919843][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:32.919929][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:36.696761][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:42:36.696808][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:37.922063][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:37.922127][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:41.725211][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:41.725271][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:42:42.990384][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:42:42.990425][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:42:46.856054][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:46.856123][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:48.101954][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:48.102005][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:51.926234][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:51.926313][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:53.162611][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:53.162677][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:56.965987][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:56.966057][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:42:58.197572][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:42:58.197630][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:01.990386][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:43:01.990454][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:43:03.219700][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:43:03.219816][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:07.006835][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:43:07.006894][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:08.234728][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:43:08.234793][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:43:12.019424][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:43:12.019526][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:13.241630][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:43:13.241694][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:16.965101][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:43:16.965158][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:18.177959][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:43:18.178024][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:21.927817][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:43:21.927885][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:43:23.146667][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:43:23.146731][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:43:26.910183][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:43:26.910251][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:28.132096][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:43:28.132159][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:31.902703][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:43:31.902754][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:33.126310][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:43:33.126384][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:36.900489][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:43:36.900546][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:38.124907][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:43:38.124984][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:41.900967][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:43:41.901086][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:43.125671][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:43:43.125737][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:43:46.926603][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:43:46.926680][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:43:48.179828][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:43:48.180053][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:52.020850][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:43:52.020980][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:53.260644][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:43:53.260709][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:57.072704][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:43:57.072757][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:43:58.305933][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:43:58.305987][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:02.103269][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:44:02.103334][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:03.333103][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:03.333200][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:44:07.122926][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:07.122978][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:44:08.351094][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:08.351169][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:12.137065][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:12.137117][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:13.364253][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:13.364352][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:17.148344][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:17.148404][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:18.375008][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:44:18.375075][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:22.184894][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:22.184950][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:23.423430][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:23.423514][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:44:27.233141][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:44:27.233209][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:44:28.465604][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:28.465666][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:32.261710][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:32.261762][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:33.491158][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:33.491222][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:37.280421][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:37.280478][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:38.508248][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:44:38.508383][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:42.294048][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:42.294110][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:43.521044][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:43.521096][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:44:47.305034][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:44:47.305098][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:44:48.531600][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:48.531665][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:52.314696][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:52.314737][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:53.531976][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:53.532040][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:57.266763][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:44:57.266832][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:44:58.481514][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:44:58.481569][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:45:02.237448][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:02.237532][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:45:03.457373][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:03.457519][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.958059fps
+[11/13 15:45:07.223969][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:07.224027][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:45:08.446577][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:08.446716][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:45:12.218574][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:45:12.218649][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:45:13.442207][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:13.442287][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:45:17.217449][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:17.217516][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:45:18.441508][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:45:18.441576][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:45:22.218423][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:22.218478][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:45:23.442773][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:23.442847][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:45:27.220619][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:27.220707][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:45:28.445051][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:28.445096][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:45:32.223202][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:45:32.223268][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:45:33.447799][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:33.447860][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:45:37.226147][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:37.226220][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:45:38.450788][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:45:38.450852][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:45:42.229264][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:42.229332][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:45:43.453870][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:43.453933][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:45:47.232456][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:47.232522][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:45:48.457055][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:48.457119][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:45:52.235659][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:45:52.235721][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:45:53.460245][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:53.460300][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:45:57.238906][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:45:57.238963][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:45:58.463425][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:45:58.463471][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:46:02.250429][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:46:02.250481][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:46:03.510131][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:46:03.510178][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:46:07.368163][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:46:07.368226][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:46:08.611171][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:46:08.611254][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:46:12.431951][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:46:12.432012][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:46:13.666642][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:46:13.666756][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:46:17.468518][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:46:17.468586][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:46:18.698701][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:46:18.698760][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:46:22.491220][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:46:22.491282][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:46:23.719243][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:46:23.719309][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:46:27.506899][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:46:27.506950][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:46:28.733762][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:46:28.733841][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:46:32.518958][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:46:32.519006][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:46:33.745214][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:46:33.745279][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:46:37.568233][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:46:37.568302][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:46:38.820927][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:46:38.821178][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:46:42.662072][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:46:42.662130][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:46:43.901207][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:46:43.901274][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:46:47.713727][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:46:47.713790][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:46:48.947903][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.958059fps
+[11/13 15:46:48.948085][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.952078fps
+[11/13 15:46:52.744195][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:46:52.744258][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:46:53.973246][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:46:53.973332][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.976019fps
+[11/13 15:46:57.763781][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:46:57.763861][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:46:58.991167][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:46:58.991254][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:47:02.777843][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:47:02.777905][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:04.004238][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:47:04.004321][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:07.789098][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:47:07.789158][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:09.019054][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.934143fps
+[11/13 15:47:09.019325][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.934143fps
+[11/13 15:47:12.643131][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:47:12.643258][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:13.831933][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.994001fps
+[11/13 15:47:13.864327][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.996027fps
+[11/13 15:47:17.532289][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:47:17.532356][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:18.738340][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:47:18.771513][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:47:22.476391][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:47:22.476499][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:47:23.691485][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:23.724214][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:47:27.449159][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:47:27.449237][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:28.668595][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:28.701668][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:47:32.436748][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:47:32.436824][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:33.658419][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:33.691656][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:47:37.431980][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:47:37.432041][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:38.654831][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:47:38.688106][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:47:42.431148][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:47:42.431214][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:47:43.654580][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:43.687992][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:47:47.432271][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:47:47.432432][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:48.655930][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:48.689256][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:47:52.434399][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:47:52.434455][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:53.658376][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:53.691715][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:47:57.437087][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:47:57.437155][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:58.661606][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:47:58.694452][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:02.440048][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:48:02.440109][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:48:03.664120][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:48:03.697385][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:48:07.443242][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:07.443307][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:48:08.667169][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:48:08.700507][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:12.446487][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:12.446607][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:48:13.670389][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:48:13.703688][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:17.449687][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:17.449859][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:48:18.673550][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:48:18.706893][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:22.456831][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:48:22.456895][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:48:23.682555][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:48:23.716269][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:27.466449][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:27.466510][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:48:28.692056][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:48:28.725034][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:48:32.474519][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:32.474571][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:48:33.699428][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:48:33.732778][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:37.481564][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:37.481633][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:48:38.706265][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:48:38.739650][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:42.487942][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:42.488041][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:48:43.712300][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:48:43.745590][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:48:47.493808][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:47.493973][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:48:48.717810][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:48:48.751126][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:52.498799][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:48:52.498874][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:48:53.722999][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:48:53.756365][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:57.503635][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:48:57.503701][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:48:58.728065][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:48:58.761263][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:49:02.508354][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:49:02.508416][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:49:03.733080][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.958059fps
+[11/13 15:49:03.766045][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:49:07.513294][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:49:07.513438][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:49:08.737024][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:49:08.770315][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:49:12.517383][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:49:12.517486][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:49:13.741407][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:49:13.774739][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:49:17.521851][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:49:17.521939][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:49:18.745763][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:49:18.779170][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:49:22.526348][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:49:22.526484][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:49:23.750005][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:49:23.783333][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:49:27.449454][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:49:27.449550][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:49:28.652860][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:49:28.686107][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.958059fps
+[11/13 15:49:32.386736][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:49:32.386836][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:49:33.599890][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:49:33.632853][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:49:37.356010][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:49:37.356198][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:49:38.574155][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:49:38.607286][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:49:42.341675][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:49:42.341739][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:49:43.562490][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:49:43.595726][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:49:47.335963][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:49:47.336028][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:49:48.558096][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:49:48.591381][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:49:52.334970][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.958059fps
+[11/13 15:49:52.335159][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:49:53.557481][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[11/13 15:49:53.590858][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:49:57.337106][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:49:57.337220][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[11/13 15:49:58.562933][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[11/13 15:49:58.596750][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:50:02.350164][info][925492][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[11/13 15:50:02.350269][info][925495][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[11/13 15:50:03.576498][info][925544][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.958059fps
+[11/13 15:50:03.609217][info][925541][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[11/13 15:50:05.057192][info][924961][Pipeline.cpp:367] [CP9KB5300030] Try to stop pipeline!
+[11/13 15:50:05.057211][info][924961][Pipeline.cpp:343] [CP9KB5300030] Try to stop streams!
+[11/13 15:50:05.057229][info][924961][SensorBase.cpp:216] [CP9KB5300030] Stream state changed from STREAMING to STOPPING@Color
+[11/13 15:50:05.099766][info][924961][SensorBase.cpp:216] [CP9KB5300030] Stream state changed from STOPPING to STOPPED@Color
+[11/13 15:50:05.099862][info][924961][Pipeline.cpp:357] [CP9KB5300030] Sensor stream stopped, sensorType=Color
+[11/13 15:50:05.099863][info][924961][Pipeline.cpp:363] [CP9KB5300030] Stop streams done!
+[11/13 15:50:05.099995][info][924961][Pipeline.cpp:393] [CP9KB5300030] Stop pipeline done!
+[11/13 15:50:05.100032][info][924961][Pipeline.cpp:65] [CP9KB5300030] Pipeline destroyed! @0x5D9B8155E0F0
+[11/13 15:50:05.100208][info][924961][SensorBase.cpp:53] [CP9KB5300030] SensorBase is destroyed
+[11/13 15:50:05.100964][info][924961][ObLibuvcDevicePort.cpp:87] uvc_close done.
+[11/13 15:50:05.100967][info][924961][ObLibuvcDevicePort.cpp:88] ~ObLibuvcDevicePort done
+[11/13 15:50:05.101060][info][924961][SensorBase.cpp:53] [CP9KB5300030] SensorBase is destroyed
+[11/13 15:50:05.102670][info][924961][ObLibuvcDevicePort.cpp:87] uvc_close done.
+[11/13 15:50:05.102671][info][924961][ObLibuvcDevicePort.cpp:88] ~ObLibuvcDevicePort done
+[11/13 15:50:05.113606][info][924961][Pipeline.cpp:367] [CP9KB5300059] Try to stop pipeline!
+[11/13 15:50:05.113615][info][924961][Pipeline.cpp:343] [CP9KB5300059] Try to stop streams!
+[11/13 15:50:05.113635][info][924961][SensorBase.cpp:216] [CP9KB5300059] Stream state changed from STREAMING to STOPPING@Color
+[11/13 15:50:05.155197][info][924961][SensorBase.cpp:216] [CP9KB5300059] Stream state changed from STOPPING to STOPPED@Color
+[11/13 15:50:05.155358][info][924961][Pipeline.cpp:357] [CP9KB5300059] Sensor stream stopped, sensorType=Color
+[11/13 15:50:05.155360][info][924961][Pipeline.cpp:363] [CP9KB5300059] Stop streams done!
+[11/13 15:50:05.155494][info][924961][Pipeline.cpp:393] [CP9KB5300059] Stop pipeline done!
+[11/13 15:50:05.155533][info][924961][Pipeline.cpp:65] [CP9KB5300059] Pipeline destroyed! @0x5D9B7BB17E50
+[11/13 15:50:05.155713][info][924961][SensorBase.cpp:53] [CP9KB5300059] SensorBase is destroyed
+[11/13 15:50:05.156470][info][924961][ObLibuvcDevicePort.cpp:87] uvc_close done.
+[11/13 15:50:05.156473][info][924961][ObLibuvcDevicePort.cpp:88] ~ObLibuvcDevicePort done
+[11/13 15:50:05.156592][info][924961][SensorBase.cpp:53] [CP9KB5300059] SensorBase is destroyed
+[11/13 15:50:05.158529][info][924961][ObLibuvcDevicePort.cpp:87] uvc_close done.
+[11/13 15:50:05.158532][info][924961][ObLibuvcDevicePort.cpp:88] ~ObLibuvcDevicePort done

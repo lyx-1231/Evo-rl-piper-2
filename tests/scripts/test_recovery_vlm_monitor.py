@@ -107,7 +107,7 @@ class RecoveryVLMTests(unittest.TestCase):
         response = {
             "failure_detected": True,
             "failure_reason_id": "KETTLE_GRASP_FAILED",
-            "recovery_language_id": "REGRASP_KETTLE_FROM_ABOVE",
+            "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
             "confidence": 0.8,
             "evidence": "水壶直立，仍在盘子外的桌面上。",
             "objects": [{"name": "水壶", "location": "桌面左侧", "state": "直立"}],
@@ -133,7 +133,7 @@ class RecoveryVLMTests(unittest.TestCase):
             self.monitor._run_worker()
         self.assertEqual(sum(item["type"] == "image" for item in captured[0]), 1)
         self.assertEqual(captured[0][0]["text"], benchmark.build_prompt(self.monitor.task, "vlac_stalled", ""))
-        self.assertIn("recovery_id=REGRASP_KETTLE_FROM_ABOVE", "\n".join(logs.output))
+        self.assertIn("recovery_id=GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE", "\n".join(logs.output))
         self.assertIn("evidence=水壶直立，仍在盘子外的桌面上。", "\n".join(logs.output))
         prediction = self.events()[-1]
         self.assertEqual(prediction["event"], "prediction")
@@ -142,7 +142,7 @@ class RecoveryVLMTests(unittest.TestCase):
         self.assertEqual(prediction["frame_count"], 1)
         self.assertEqual(prediction["frame_elapsed_s"], [2])
         self.assertEqual(prediction["clip_duration_s"], 0)
-        self.assertEqual(prediction["recovery_language"], RECOVERY_LANGUAGES["REGRASP_KETTLE_FROM_ABOVE"])
+        self.assertEqual(prediction["recovery_language"], RECOVERY_LANGUAGES["GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE"])
 
     def test_deepseek_payload_uses_shared_prompt_and_fixed_settings(self):
         config = RecoveryVLMConfig(
@@ -170,7 +170,7 @@ class RecoveryVLMTests(unittest.TestCase):
                     "content": json.dumps({
                         "failure_detected": True,
                         "failure_reason_id": "KETTLE_GRASP_FAILED",
-                        "recovery_language_id": "REGRASP_KETTLE_FROM_ABOVE",
+                        "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
                         "confidence": 0.8,
                         "evidence": "水壶仍由桌面支撑，未放在绿色盘子上。",
                         "objects": [{"name": "水壶", "location": "桌面左侧", "state": "直立"}],
@@ -211,7 +211,7 @@ class RecoveryVLMTests(unittest.TestCase):
         prediction = json.loads(monitor.output_path.read_text().splitlines()[-1])
         self.assertEqual(prediction["provider"], "deepseek")
         self.assertEqual(prediction["api_model"], "deepseek-flash")
-        self.assertEqual(prediction["recovery_language"], RECOVERY_LANGUAGES["REGRASP_KETTLE_FROM_ABOVE"])
+        self.assertEqual(prediction["recovery_language"], RECOVERY_LANGUAGES["GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE"])
 
     def test_request_rejects_unordered_timestamps_and_legacy_pairs(self):
         for times in ([1, 0], [0, 0], [-1, 0], [0, float("nan")], [True]):
@@ -245,8 +245,8 @@ class RecoveryVLMTests(unittest.TestCase):
         model_result = {
             "failure_detected": True,
             "failure_reason_id": "KETTLE_GRASP_FAILED",
-            "recovery_language_id": "REGRASP_KETTLE_FROM_ABOVE",
-            "recovery_language": RECOVERY_LANGUAGES["REGRASP_KETTLE_FROM_ABOVE"],
+            "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+            "recovery_language": RECOVERY_LANGUAGES["GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE"],
             "confidence": 0.8,
             "evidence": "模型误判水壶仍在桌面上。",
         }
@@ -255,14 +255,14 @@ class RecoveryVLMTests(unittest.TestCase):
 
         self.assertTrue(result["failure_detected"])
         self.assertEqual(result["failure_reason_id"], "KETTLE_PLACEMENT_MISALIGNED")
-        self.assertEqual(result["recovery_language_id"], "REGRASP_KETTLE_AND_REPLACE_ON_PLATE")
+        self.assertEqual(result["recovery_language_id"], "REGRASP_KETTLE_AND_CENTER_ON_PLATE")
         self.assertEqual(
             result["recovery_language"],
-            RECOVERY_LANGUAGES["REGRASP_KETTLE_AND_REPLACE_ON_PLATE"],
+            RECOVERY_LANGUAGES["REGRASP_KETTLE_AND_CENTER_ON_PLATE"],
         )
         self.assertEqual(result["detector_override"], "sam2_placement_misaligned")
         self.assertEqual(result["vlm_failure_reason_id"], "KETTLE_GRASP_FAILED")
-        self.assertEqual(result["vlm_recovery_language_id"], "REGRASP_KETTLE_FROM_ABOVE")
+        self.assertEqual(result["vlm_recovery_language_id"], "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE")
         self.assertIn("SAM2", result["evidence"])
 
     def test_sam2_prompt_context_is_used_by_qwen_service(self):
@@ -306,7 +306,7 @@ class RecoveryVLMTests(unittest.TestCase):
             "objects": [{"name": "水壶", "location": "盘子旁", "state": "直立"}],
             "spatial_relations": ["水壶仍在盘外桌面"], "failure_detected": True,
             "failure_reason_id": "KETTLE_GRASP_FAILED",
-            "recovery_language_id": "REGRASP_KETTLE_FROM_ABOVE",
+            "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
             "confidence": 0.9, "evidence": "水壶由桌面支撑，未放上盘子。",
         }
         class Inputs(dict):
@@ -328,7 +328,7 @@ class RecoveryVLMTests(unittest.TestCase):
                 "frames": [{"elapsed_s": 1, "image": self.monitor._encode_image(self.frame)}],
             })
         self.assertEqual(result["objects"], response["objects"])
-        self.assertEqual(result["recovery_language"], RECOVERY_LANGUAGES["REGRASP_KETTLE_FROM_ABOVE"])
+        self.assertEqual(result["recovery_language"], RECOVERY_LANGUAGES["GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE"])
         runtime.model.generate.assert_called_once_with(do_sample=False, max_new_tokens=512)
 
     def test_service_resizes_large_image_and_uses_identical_benchmark_prompt(self):
@@ -384,7 +384,7 @@ class RecoveryVLMTests(unittest.TestCase):
         response = {
             "failure_detected": True,
             "failure_reason_id": "KETTLE_GRASP_FAILED",
-            "recovery_language_id": "REGRASP_KETTLE_FROM_ABOVE",
+            "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
             "confidence": 0.8,
             "evidence": "水壶仍由桌面支撑，未放在绿色盘子上。",
         }

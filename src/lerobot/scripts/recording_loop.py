@@ -368,9 +368,9 @@ def record_loop(
                         if recovery_language_labeling_source == "human":
                             logging.warning(
                                 "Manual recovery started. Select recovery language: "
-                                "1=REGRASP_KETTLE_FROM_ABOVE, "
-                                "2=UPRIGHT_KETTLE_THEN_REGRASP, "
-                                "3=REGRASP_KETTLE_AND_REPLACE_ON_PLATE."
+                                "1=GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE, "
+                                "2=UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE, "
+                                "3=REGRASP_KETTLE_AND_CENTER_ON_PLATE."
                             )
                         elif recovery_language_labeling_source == "auto":
                             selected_recovery_label = (

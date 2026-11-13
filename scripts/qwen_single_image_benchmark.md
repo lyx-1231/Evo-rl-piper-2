@@ -27,9 +27,9 @@ conda run --no-capture-output -n qwenvl python scripts/qwen_single_image_benchma
 
 | 失败原因 | 恢复 ID | 英文指令 |
 | --- | --- | --- |
-| `KETTLE_GRASP_FAILED` | `REGRASP_KETTLE_FROM_ABOVE` | Move the gripper above the kettle, align it with the kettle, and grasp the kettle again. |
-| `KETTLE_TIPPED_OVER` | `UPRIGHT_KETTLE_THEN_REGRASP` | Upright the kettle first, then grasp the kettle again. |
-| `KETTLE_PLACEMENT_MISALIGNED` | `REGRASP_KETTLE_AND_REPLACE_ON_PLATE` | Regrasp the kettle, align it with the green plate, and place it at the center of the green plate. |
+| `KETTLE_GRASP_FAILED` | `GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE` | Align the gripper above the kettle, grasp the kettle, and place it at the center of the green plate. |
+| `KETTLE_TIPPED_OVER` | `UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE` | Upright the kettle, grasp the kettle, and place it at the center of the green plate. |
+| `KETTLE_PLACEMENT_MISALIGNED` | `REGRASP_KETTLE_AND_CENTER_ON_PLATE` | Regrasp the kettle and place it at the center of the green plate. |
 
 `NO_CLEAR_FAILURE` 和 `UNCERTAIN_FAILURE` 对应空指令。模型只选 ID，由代码填入现有的完整英文文本，映射不合法时报告错误，不擅自修正。
 

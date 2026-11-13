@@ -48,9 +48,9 @@ CPU 多帧推理耗时需要实测，示例的 600 秒是 HTTP 等待上限，�
 
 | 场景 | 可支持诊断的证据 | 固定原因与恢复指令 ID |
 | --- | --- | --- |
-| A：VLAC 长期无进展或进展回退 | 夹爪尝试抓取后上升/退回，水壶仍在桌面原位置；或提起后滑落且仍直立 | `KETTLE_GRASP_FAILED` → `REGRASP_KETTLE_FROM_ABOVE` |
-| B：触发后观察到姿态异常 | 水壶明显侧倒、横躺或持续失去正常底部支撑 | `KETTLE_TIPPED_OVER` → `UPRIGHT_KETTLE_THEN_REGRASP` |
-| C：SAM2 判断放置偏移 | 图像确认水壶至少有一部分在绿色盘子上但没有居中；SAM2 结果可作为辅助证据 | `KETTLE_PLACEMENT_MISALIGNED` → `REGRASP_KETTLE_AND_REPLACE_ON_PLATE` |
+| A：VLAC 长期无进展或进展回退 | 夹爪尝试抓取后上升/退回，水壶仍在桌面原位置；或提起后滑落且仍直立 | `KETTLE_GRASP_FAILED` → `GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE` |
+| B：触发后观察到姿态异常 | 水壶明显侧倒、横躺或持续失去正常底部支撑 | `KETTLE_TIPPED_OVER` → `UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE` |
+| C：SAM2 判断放置偏移 | 图像确认水壶至少有一部分在绿色盘子上但没有居中；SAM2 结果可作为辅助证据 | `KETTLE_PLACEMENT_MISALIGNED` → `REGRASP_KETTLE_AND_CENTER_ON_PLATE` |
 
 明确侧倒优先处理。场景 B 是已有触发后的视觉诊断分支，不新增姿态检测触发器。SAM2 的 `placement_tracking_lost` 表示定位丢失，不直接等同于放置偏移。尚未抓起不能仅因为水壶不在盘子上而诊断为放置偏移。
 
@@ -62,9 +62,9 @@ CPU 多帧推理耗时需要实测，示例的 600 秒是 HTTP 等待上限，�
 
 | ID | English language |
 | --- | --- |
-| `REGRASP_KETTLE_FROM_ABOVE` | Move the gripper above the kettle, align it with the kettle, and grasp the kettle again. |
-| `UPRIGHT_KETTLE_THEN_REGRASP` | Upright the kettle first, then grasp the kettle again. |
-| `REGRASP_KETTLE_AND_REPLACE_ON_PLATE` | Regrasp the kettle, align it with the green plate, and place it at the center of the green plate. |
+| `GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE` | Align the gripper above the kettle, grasp the kettle, and place it at the center of the green plate. |
+| `UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE` | Upright the kettle, grasp the kettle, and place it at the center of the green plate. |
+| `REGRASP_KETTLE_AND_CENTER_ON_PLATE` | Regrasp the kettle and place it at the center of the green plate. |
 
 ## 日志与验证
 

@@ -14,18 +14,20 @@ FAILURE_REASONS = {
     "UNCERTAIN_FAILURE",
 }
 RECOVERY_LANGUAGES = {
-    "REGRASP_KETTLE_FROM_ABOVE": (
-        "Move the gripper above the kettle, align it with the kettle, and grasp the kettle again."
+    "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE": (
+        "Align the gripper above the kettle, grasp the kettle, and place it at the center of the green plate."
     ),
-    "UPRIGHT_KETTLE_THEN_REGRASP": "Upright the kettle first, then grasp the kettle again.",
-    "REGRASP_KETTLE_AND_REPLACE_ON_PLATE": (
-        "Regrasp the kettle, align it with the green plate, and place it at the center of the green plate."
+    "UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE": (
+        "Upright the kettle, grasp the kettle, and place it at the center of the green plate."
+    ),
+    "REGRASP_KETTLE_AND_CENTER_ON_PLATE": (
+        "Regrasp the kettle and place it at the center of the green plate."
     ),
 }
 REASON_TO_LANGUAGE = {
-    "KETTLE_GRASP_FAILED": "REGRASP_KETTLE_FROM_ABOVE",
-    "KETTLE_TIPPED_OVER": "UPRIGHT_KETTLE_THEN_REGRASP",
-    "KETTLE_PLACEMENT_MISALIGNED": "REGRASP_KETTLE_AND_REPLACE_ON_PLATE",
+    "KETTLE_GRASP_FAILED": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+    "KETTLE_TIPPED_OVER": "UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE",
+    "KETTLE_PLACEMENT_MISALIGNED": "REGRASP_KETTLE_AND_CENTER_ON_PLATE",
 }
 
 
@@ -92,17 +94,17 @@ def build_prompt(task: str, trigger: str, context: str) -> str:
 不要求从单图重建之前的动作过程。KETTLE_GRASP_FAILED 在本测试中包括“水壶仍在桌面且未到盘子上，
 需要重新抓取”的状态，不要求额外证明之前已经尝试抓取。不要仅因动作阶段未知或未看到松爪就拒绝分类。
 按以下优先级选择固定失败原因和恢复 ID：
-1. KETTLE_TIPPED_OVER -> UPRIGHT_KETTLE_THEN_REGRASP。
+1. KETTLE_TIPPED_OVER -> UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE。
    只有当水壶姿态明确为完全翻倒或横躺，并且水壶主体明确由桌面或绿色盘面支撑时，才选择本类；
    水壶不会出现底部朝上的姿态，不要将其作为判断条件。被夹爪夹持时的倾斜、尚未放下时的倾斜、
    正常直立状态下的轻微倾斜，或仅由相机透视造成的倾斜，都不能判断为本类。
    如果不能同时确认“完全翻倒/横躺”和“由桌面/盘面支撑”，不得选择本类；先扶正再抓取。
-2. KETTLE_GRASP_FAILED -> REGRASP_KETTLE_FROM_ABOVE。
+2. KETTLE_GRASP_FAILED -> GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE。
    水壶没有被夹爪夹起抬高离开桌面，仍由桌面支撑，并且水壶没有任何部位放置在绿色盘子上时，选择本类。
    即使不知道此前是否尝试抓取、夹爪是否曾松开，只要上述当前状态清楚，也必须按本类输出。
    例：直立水壶留在盘子旁的桌面，夹爪在别处或空夹，应判断为需要从上方重新抓取，
    不能以“未显示动作阶段”“无法确认抓取失败或放置失败”为由输出 UNCERTAIN_FAILURE。
-3. KETTLE_PLACEMENT_MISALIGNED -> REGRASP_KETTLE_AND_REPLACE_ON_PLATE。
+3. KETTLE_PLACEMENT_MISALIGNED -> REGRASP_KETTLE_AND_CENTER_ON_PLATE。
    只要当前图像确认水壶至少有一部分已经放在绿色盘子上，但不能明确确认已经精确居中，就选择本类。
    水壶偏向盘子一侧、各方向边缘距离明显不对称，或者只能说“大致居中”“看起来差不多居中”
    而不能比较水壶底部中心与盘子中心时，都必须选择本类；不能把“大致居中”当作任务成功。

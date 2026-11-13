@@ -3,25 +3,27 @@
 from __future__ import annotations
 
 RECOVERY_LANGUAGES = {
-    "REGRASP_KETTLE_FROM_ABOVE": (
-        "Move the gripper above the kettle, align it with the kettle, and grasp the kettle again."
+    "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE": (
+        "Align the gripper above the kettle, grasp the kettle, and place it at the center of the green plate."
     ),
-    "UPRIGHT_KETTLE_THEN_REGRASP": "Upright the kettle first, then grasp the kettle again.",
-    "REGRASP_KETTLE_AND_REPLACE_ON_PLATE": (
-        "Regrasp the kettle, align it with the green plate, and place it at the center of the green plate."
+    "UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE": (
+        "Upright the kettle, grasp the kettle, and place it at the center of the green plate."
+    ),
+    "REGRASP_KETTLE_AND_CENTER_ON_PLATE": (
+        "Regrasp the kettle and place it at the center of the green plate."
     ),
 }
 
 REASON_TO_LANGUAGE = {
-    "KETTLE_GRASP_FAILED": "REGRASP_KETTLE_FROM_ABOVE",
-    "KETTLE_TIPPED_OVER": "UPRIGHT_KETTLE_THEN_REGRASP",
-    "KETTLE_PLACEMENT_MISALIGNED": "REGRASP_KETTLE_AND_REPLACE_ON_PLATE",
+    "KETTLE_GRASP_FAILED": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+    "KETTLE_TIPPED_OVER": "UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE",
+    "KETTLE_PLACEMENT_MISALIGNED": "REGRASP_KETTLE_AND_CENTER_ON_PLATE",
 }
 
 RECOVERY_LANGUAGE_CHOICES = {
-    1: ("KETTLE_GRASP_FAILED", "REGRASP_KETTLE_FROM_ABOVE"),
-    2: ("KETTLE_TIPPED_OVER", "UPRIGHT_KETTLE_THEN_REGRASP"),
-    3: ("KETTLE_PLACEMENT_MISALIGNED", "REGRASP_KETTLE_AND_REPLACE_ON_PLATE"),
+    1: ("KETTLE_GRASP_FAILED", "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE"),
+    2: ("KETTLE_TIPPED_OVER", "UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE"),
+    3: ("KETTLE_PLACEMENT_MISALIGNED", "REGRASP_KETTLE_AND_CENTER_ON_PLATE"),
 }
 
 
