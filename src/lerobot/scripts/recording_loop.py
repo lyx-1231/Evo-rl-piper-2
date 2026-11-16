@@ -108,6 +108,7 @@ def record_loop(
     preprocessor: PolicyProcessorPipeline[dict[str, Any], dict[str, Any]] | None = None,
     postprocessor: PolicyProcessorPipeline[PolicyAction, PolicyAction] | None = None,
     recovery_execution_enabled: bool = False,
+    recovery_language_auto_select: bool = True,
     recovery_policy: PreTrainedPolicy | None = None,
     recovery_preprocessor: PolicyProcessorPipeline[dict[str, Any], dict[str, Any]] | None = None,
     recovery_postprocessor: PolicyProcessorPipeline[PolicyAction, PolicyAction] | None = None,
@@ -195,6 +196,10 @@ def record_loop(
     recovery_intervention_start: int | None = None
     recovery_intervention_id = 0
     selected_recovery_label: dict[str, Any] | None = None
+    pending_recovery_label: dict[str, Any] | None = None
+    manual_recovery_choice: dict[str, Any] | None = None
+    advisory_request_id: int | None = None
+    advisory_request_started_t: float | None = None
     control_mode = "original_running"
     held_follower_action: RobotAction | None = None
     held_leader_action: RobotAction | None = None
@@ -302,13 +307,15 @@ def record_loop(
         return True
 
     def begin_recovery_analysis(*, source: str, trigger_events: list[dict], observation: RobotObservation) -> None:
-        nonlocal control_mode, recovery_request_id, recovery_request_started_t
+        nonlocal control_mode, recovery_request_id, recovery_request_started_t, pending_recovery_label
         if not recovery_execution_enabled or control_mode != "original_running":
             return
         # Stop both arms before resetting caches or submitting a potentially slow VLM request.
         capture_hold_pose(observation)
         send_held_pose(observation)
         reset_policy_runtime(policy, preprocessor, postprocessor)
+        pending_recovery_label = None
+        events["recovery_language_choice"] = None
         control_mode = "recovery_analyzing"
         try:
             if move_policy(policy, "cpu"):
@@ -336,7 +343,9 @@ def record_loop(
 
     def return_to_original() -> bool:
         nonlocal control_mode, recovery_request_id, recovery_request_started_t, recovery_task
-        nonlocal selected_recovery_label, cond_policy_runtime_state, uncond_policy_runtime_state
+        nonlocal selected_recovery_label, pending_recovery_label, manual_recovery_choice
+        nonlocal advisory_request_id, advisory_request_started_t
+        nonlocal cond_policy_runtime_state, uncond_policy_runtime_state
         try:
             restore_original_policy()
         except Exception:
@@ -347,6 +356,11 @@ def record_loop(
         recovery_request_started_t = None
         recovery_task = None
         selected_recovery_label = None
+        pending_recovery_label = None
+        manual_recovery_choice = None
+        advisory_request_id = None
+        advisory_request_started_t = None
+        events["recovery_language_choice"] = None
         control_mode = "original_running"
         logging.info("Returned to original policy.")
         return True
@@ -380,6 +394,106 @@ def record_loop(
             label.get("recovery_language_id"),
             label.get("provider", "unknown"),
             label.get("recovery_language"),
+        )
+
+    def start_recovery_policy(
+        label: dict[str, Any],
+        *,
+        evidence: str = "",
+        selection_source: str = "VLM",
+    ) -> None:
+        nonlocal control_mode, recovery_task, selected_recovery_label, pending_recovery_label
+        selected_recovery_label = label
+        recovery_task = build_recovery_task(
+            single_task or "",
+            label["recovery_language_id"],
+        )
+        try:
+            activate_recovery_policy()
+        except Exception:
+            control_mode = "human_required"
+            logging.exception(
+                "Could not activate the recovery policy; both arms remain held. "
+                "Press p to restore original policy."
+            )
+            return
+        pending_recovery_label = None
+        control_mode = "recovery_running"
+        log_recovery_label(selected_recovery_label, prefix=f"{selection_source} result received.")
+        logging.info("Recovery target judgment condition/evidence: %s", evidence)
+        logging.warning("Recovery policy started with task: %s", recovery_task)
+
+    def log_recovery_confirmation_options(label: dict[str, Any]) -> None:
+        suggested_choice = recovery_label_choice(label)
+        logging.warning(
+            "VLM 建议恢复语言：choice=%s, failure_reason_id=%s, recovery_language_id=%s, "
+            "recovery_language=%s",
+            suggested_choice,
+            label.get("failure_reason_id"),
+            label.get("recovery_language_id"),
+            label.get("recovery_language"),
+        )
+        logging.warning(
+            "原始策略继续运行。请按 1、2 或 3 选择恢复语言，选择后再按 r 才会暂停并切换："
+        )
+        for choice, (failure_reason_id, recovery_language_id) in RECOVERY_LANGUAGE_CHOICES.items():
+            marker = " (VLM 建议)" if choice == suggested_choice else ""
+            logging.warning(
+                "%s=%s / %s%s",
+                choice,
+                failure_reason_id,
+                recovery_language_id,
+                marker,
+            )
+
+    def request_background_recovery_analysis(
+        *,
+        observation: RobotObservation,
+        trigger_events: list[dict[str, Any]],
+        source: str,
+    ) -> None:
+        nonlocal advisory_request_id, advisory_request_started_t
+        if recovery_vlm_monitor is None:
+            logging.warning("Recovery VLM is unavailable; original policy continues.")
+            return
+        try:
+            request_id = recovery_vlm_monitor.request_analysis(observation, trigger_events)
+        except Exception:
+            logging.exception("Recovery VLM background request failed; original policy continues.")
+            return
+        if request_id is None:
+            logging.warning("Recovery VLM background request was not queued; original policy continues.")
+            return
+        advisory_request_id = request_id
+        advisory_request_started_t = time.monotonic()
+        logging.warning(
+            "Recovery VLM background analysis started (%s): 原始策略继续运行；"
+            "分析完成后按 1/2/3 选择恢复语言，再按 r 执行切换。",
+            source,
+        )
+
+    def begin_confirmed_recovery(
+        label: dict[str, Any],
+        *,
+        observation: RobotObservation,
+        evidence: str,
+    ) -> None:
+        nonlocal control_mode, pending_recovery_label, advisory_request_id, advisory_request_started_t
+        if not recovery_execution_enabled or control_mode != "original_running":
+            return
+        # The original policy keeps running until this point. Only an explicit
+        # r press after a valid 1/2/3 selection may freeze the robot.
+        capture_hold_pose(observation)
+        send_held_pose(observation)
+        reset_policy_runtime(policy, preprocessor, postprocessor)
+        pending_recovery_label = None
+        advisory_request_id = None
+        advisory_request_started_t = None
+        control_mode = "recovery_analyzing"
+        start_recovery_policy(
+            label,
+            evidence=evidence,
+            selection_source="Human-selected recovery language",
         )
 
     def append_recovery_label_log(
@@ -665,7 +779,11 @@ def record_loop(
         obs = robot.get_observation()
 
         if return_requested:
-            if control_mode in {"recovery_analyzing", "recovery_running", "human_required"}:
+            if control_mode in {
+                "recovery_analyzing",
+                "recovery_running",
+                "human_required",
+            }:
                 logging.info("Manual return requested by 'p'; holding current pose before restoring original policy.")
                 capture_hold_pose(obs)
                 send_held_pose(obs)
@@ -702,6 +820,28 @@ def record_loop(
             manual_recovery_requested = False
             events["request_recovery"] = False
 
+        # Resolve a previously displayed 1/2/3 choice before processing r, so
+        # selecting a language and pressing r in the same loop can switch.
+        if (
+            recovery_execution_enabled
+            and not recovery_language_auto_select
+            and control_mode == "original_running"
+        ):
+            pending_choice = events.get("recovery_language_choice")
+            if isinstance(pending_choice, dict) and pending_recovery_label is not None:
+                events["recovery_language_choice"] = None
+                manual_recovery_choice = pending_choice
+                logging.warning(
+                    "已选择恢复语言：choice=%s, recovery_language_id=%s。"
+                    "原始策略继续运行；按 r 执行切换。",
+                    pending_choice.get("choice"),
+                    pending_choice.get("recovery_language_id"),
+                )
+            elif pending_choice is not None:
+                events["recovery_language_choice"] = None
+                if pending_recovery_label is None:
+                    logging.warning("请等待 VLM 返回建议后，再按 1/2/3 选择恢复语言。")
+
         if not recovery_execution_enabled:
             # Legacy advisory path: detector events may request a VLM diagnosis, but never
             # pause or change the controller (including when no recovery checkpoint exists).
@@ -717,14 +857,14 @@ def record_loop(
             and not return_key_pending
         ):
             actionable_events = [event for event in intervention_events if recovery_event_is_actionable(event)]
-            if actionable_events:
+            if recovery_language_auto_select and actionable_events:
                 begin_recovery_analysis(
                     source=f"automatic:{actionable_events[0].get('source', 'detector')}/"
                     f"{actionable_events[0].get('kind', 'intervention')}",
                     trigger_events=actionable_events,
                     observation=obs,
                 )
-            elif manual_recovery_requested:
+            elif recovery_language_auto_select and manual_recovery_requested:
                 begin_recovery_analysis(
                     source="keyboard:r",
                     trigger_events=[{
@@ -735,16 +875,60 @@ def record_loop(
                     }],
                     observation=obs,
                 )
+            elif not recovery_language_auto_select:
+                manual_trigger_event = {
+                    "source": "keyboard",
+                    "kind": "manual_recovery_request",
+                    "reason": "manual recovery requested by the r key",
+                    "timestamp": time.monotonic(),
+                }
+                if (
+                    actionable_events
+                    and advisory_request_id is None
+                    and pending_recovery_label is None
+                ):
+                    request_background_recovery_analysis(
+                        observation=obs,
+                        trigger_events=actionable_events,
+                        source=(
+                            f"automatic:{actionable_events[0].get('source', 'detector')}/"
+                            f"{actionable_events[0].get('kind', 'intervention')}"
+                        ),
+                    )
+                if manual_recovery_requested:
+                    if manual_recovery_choice is not None:
+                        begin_confirmed_recovery(
+                            manual_recovery_choice,
+                            observation=obs,
+                            evidence=str((pending_recovery_label or {}).get("evidence", "")),
+                        )
+                    elif advisory_request_id is None and pending_recovery_label is None:
+                        request_background_recovery_analysis(
+                            observation=obs,
+                            trigger_events=[manual_trigger_event],
+                            source="keyboard:r",
+                        )
+                    else:
+                        logging.warning(
+                            "'r' 暂不切换：原始策略继续运行；等待 VLM 分析完成并按 1/2/3 "
+                            "选择恢复语言后，再按 r。"
+                        )
         elif recovery_execution_enabled and manual_recovery_requested:
             logging.info("'r' ignored because control mode is %s or manual intervention is active.", control_mode)
 
-        if recovery_execution_enabled and control_mode == "recovery_analyzing" and recovery_request_id is not None:
-            result = recovery_vlm_monitor.poll_result(recovery_request_id) if recovery_vlm_monitor else None
+        background_result_received_this_loop = False
+        if (
+            recovery_execution_enabled
+            and not recovery_language_auto_select
+            and control_mode == "original_running"
+            and advisory_request_id is not None
+        ):
+            result = recovery_vlm_monitor.poll_result(advisory_request_id) if recovery_vlm_monitor else None
             if result is not None:
-                recovery_request_id = None
-                recovery_request_started_t = None
+                advisory_request_id = None
+                advisory_request_started_t = None
                 if result.get("ok") and result.get("recovery_language_id") in RECOVERY_LANGUAGES:
-                    selected_recovery_label = {
+                    pending_recovery_label = {
                         "failure_reason_id": result.get("failure_reason_id"),
                         "recovery_language_id": result["recovery_language_id"],
                         "recovery_language": RECOVERY_LANGUAGES[result["recovery_language_id"]],
@@ -752,22 +936,71 @@ def record_loop(
                         "confidence": result.get("confidence"),
                         "evidence": result.get("evidence", ""),
                     }
-                    recovery_task = build_recovery_task(single_task or "", result["recovery_language_id"])
-                    try:
-                        activate_recovery_policy()
-                    except Exception:
-                        control_mode = "human_required"
-                        logging.exception(
-                            "Could not activate the recovery policy; both arms remain held. Press p to restore original policy."
-                        )
-                    else:
-                        control_mode = "recovery_running"
-                        log_recovery_label(selected_recovery_label, prefix="Recovery VLM result received.")
-                        logging.info(
-                            "Recovery target judgment condition/evidence: %s",
-                            result.get("evidence", ""),
-                        )
-                        logging.warning("Recovery policy started with task: %s", recovery_task)
+                    manual_recovery_choice = None
+                    events["recovery_language_choice"] = None
+                    background_result_received_this_loop = True
+                    log_recovery_confirmation_options(pending_recovery_label)
+                    logging.warning(
+                        "原始策略仍在运行。请按 1/2/3 选择恢复语言；选择后再按 r 才会暂停并切换。"
+                    )
+                else:
+                    logging.warning(
+                        "Recovery VLM 未返回合法恢复语言 (%s)；原始策略继续运行。",
+                        result.get("error", "VLM returned no valid recovery language"),
+                    )
+            elif advisory_request_started_t is not None:
+                timeout_s = float(
+                    getattr(
+                        getattr(recovery_vlm_monitor, "config", None),
+                        "request_timeout_s",
+                        90.0,
+                    )
+                )
+                if time.monotonic() - advisory_request_started_t > timeout_s + 1.0:
+                    advisory_request_id = None
+                    advisory_request_started_t = None
+                    logging.warning("Recovery VLM 后台分析超时；原始策略继续运行。")
+
+        if (
+            recovery_execution_enabled
+            and not recovery_language_auto_select
+            and control_mode == "original_running"
+        ):
+            pending_choice = events.get("recovery_language_choice")
+            if isinstance(pending_choice, dict) and pending_recovery_label is not None:
+                events["recovery_language_choice"] = None
+                if not background_result_received_this_loop:
+                    manual_recovery_choice = pending_choice
+                    logging.warning(
+                        "已选择恢复语言：choice=%s, recovery_language_id=%s。"
+                        "原始策略继续运行；按 r 执行切换。",
+                        pending_choice.get("choice"),
+                        pending_choice.get("recovery_language_id"),
+                    )
+            elif pending_choice is not None:
+                events["recovery_language_choice"] = None
+                if pending_recovery_label is None:
+                    logging.warning("请等待 VLM 返回建议后，再按 1/2/3 选择恢复语言。")
+
+        if recovery_execution_enabled and control_mode == "recovery_analyzing" and recovery_request_id is not None:
+            result = recovery_vlm_monitor.poll_result(recovery_request_id) if recovery_vlm_monitor else None
+            if result is not None:
+                recovery_request_id = None
+                recovery_request_started_t = None
+                if result.get("ok") and result.get("recovery_language_id") in RECOVERY_LANGUAGES:
+                    vlm_recovery_label = {
+                        "failure_reason_id": result.get("failure_reason_id"),
+                        "recovery_language_id": result["recovery_language_id"],
+                        "recovery_language": RECOVERY_LANGUAGES[result["recovery_language_id"]],
+                        "provider": result.get("provider", "unknown"),
+                        "confidence": result.get("confidence"),
+                        "evidence": result.get("evidence", ""),
+                    }
+                    start_recovery_policy(
+                        vlm_recovery_label,
+                        evidence=str(result.get("evidence", "")),
+                        selection_source="Recovery VLM",
+                    )
                 else:
                     control_mode = "human_required"
                     logging.error(
@@ -856,7 +1089,9 @@ def record_loop(
             # Inference is synchronous. A key pressed during inference must discard its result
             # before dispatch; the next loop processes the request using a fresh camera frame.
             late_return = events.get("return_to_original", False) and control_mode in {
-                "recovery_analyzing", "recovery_running", "human_required"
+                "recovery_analyzing",
+                "recovery_running",
+                "human_required",
             }
             late_recovery = events.get("request_recovery", False) and (
                 control_mode == "original_running" and intervention_state == INTERVENTION_STATE_POLICY
@@ -1004,7 +1239,11 @@ def record_loop(
                 frame["complementary_info.state"] = np.array(
                     [
                         INTERVENTION_STATE_ACTIVE
-                        if control_mode in {"recovery_analyzing", "recovery_running", "human_required"}
+                        if control_mode in {
+                            "recovery_analyzing",
+                            "recovery_running",
+                            "human_required",
+                        }
                         else intervention_state
                     ],
                     dtype=np.float32,

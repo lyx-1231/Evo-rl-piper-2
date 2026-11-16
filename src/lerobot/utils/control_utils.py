@@ -79,6 +79,7 @@ class TTYKeyboardListener:
         episode_failure_key: str | None,
         recovery_language_labeling_enabled: bool = False,
         recovery_execution_enabled: bool = False,
+        recovery_language_confirmation_enabled: bool = False,
     ):
         self.events = events
         self.intervention_toggle_key = intervention_toggle_key.lower()
@@ -86,6 +87,7 @@ class TTYKeyboardListener:
         self.episode_failure_key = episode_failure_key.lower() if episode_failure_key else None
         self.recovery_language_labeling_enabled = recovery_language_labeling_enabled
         self.recovery_execution_enabled = recovery_execution_enabled
+        self.recovery_language_confirmation_enabled = recovery_language_confirmation_enabled
         self._fd = sys.stdin.fileno()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -179,7 +181,10 @@ class TTYKeyboardListener:
         elif self.recovery_execution_enabled and normalized == "p":
             print("'p' key pressed. Requesting return to original strategy...")
             self.events["return_to_original"] = True
-        elif self.recovery_language_labeling_enabled and normalized in {"1", "2", "3"}:
+        elif (
+            self.recovery_language_labeling_enabled
+            or self.recovery_language_confirmation_enabled
+        ) and normalized in {"1", "2", "3"}:
             choice = RECOVERY_LANGUAGE_CHOICES[int(normalized)]
             self.events["recovery_language_choice"] = {
                 "choice": int(normalized),
@@ -258,6 +263,7 @@ def init_keyboard_listener(
     episode_failure_key: str | None = None,
     recovery_language_labeling_enabled: bool = False,
     recovery_execution_enabled: bool = False,
+    recovery_language_confirmation_enabled: bool = False,
 ):
     """
     Initializes a non-blocking keyboard listener for real-time user interaction.
@@ -319,7 +325,10 @@ def init_keyboard_listener(
                     print("'p' key pressed. Requesting return to original strategy...")
                     events["return_to_original"] = True
                 elif (
-                    recovery_language_labeling_enabled
+                    (
+                        recovery_language_labeling_enabled
+                        or recovery_language_confirmation_enabled
+                    )
                     and hasattr(key, "char")
                     and key.char in {"1", "2", "3"}
                 ):
@@ -368,6 +377,7 @@ def init_keyboard_listener(
             episode_failure_key=episode_failure_key,
             recovery_language_labeling_enabled=recovery_language_labeling_enabled,
             recovery_execution_enabled=recovery_execution_enabled,
+            recovery_language_confirmation_enabled=recovery_language_confirmation_enabled,
         )
         listener.start()
         logging.warning(

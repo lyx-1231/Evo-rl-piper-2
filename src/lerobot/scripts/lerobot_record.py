@@ -219,6 +219,9 @@ class RecordConfig:
     recovery_policy: PreTrainedConfig | None = None
     # Opt in to automatic/keyboard recovery execution; otherwise keep advisory-only behavior.
     recovery_execution_enabled: bool = False
+    # If disabled, keep the original policy running while VLM analyzes in the
+    # background. The operator selects 1/2/3, then presses r to switch.
+    recovery_language_auto_select: bool = True
     # Display all cameras on screen
     display_data: bool = False
     # Display data on a remote Rerun server
@@ -624,6 +627,9 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
 
         listener, events = init_keyboard_listener(
             recovery_execution_enabled=cfg.recovery_execution_enabled,
+            recovery_language_confirmation_enabled=(
+                cfg.recovery_execution_enabled and not cfg.recovery_language_auto_select
+            ),
             intervention_toggle_key=cfg.intervention_toggle_key,
             episode_success_key=cfg.episode_success_key if cfg.enable_episode_outcome_labeling else None,
             episode_failure_key=cfg.episode_failure_key if cfg.enable_episode_outcome_labeling else None,
@@ -661,6 +667,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                         preprocessor=preprocessor,
                         postprocessor=postprocessor,
                         recovery_execution_enabled=cfg.recovery_execution_enabled,
+                        recovery_language_auto_select=cfg.recovery_language_auto_select,
                         recovery_policy=recovery_policy,
                         recovery_preprocessor=recovery_preprocessor,
                         recovery_postprocessor=recovery_postprocessor,

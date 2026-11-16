@@ -194,6 +194,7 @@ class RecordingLoopTest(unittest.TestCase):
             "--teleop.type=piper_leader", "--teleop.port=FAKE_LEADER",
             "--dataset.repo_id=local/test", "--dataset.single_task=test",
             "--recovery_policy.path=/path/that/is/not/loaded/when/disabled",
+            "--recovery_language_auto_select=false",
             "--vlac.enable=true", "--vlac.sample_interval_s=0.5", "--vlac.consecutive_negative=3",
             "--vlac.decision_mode=window", "--vlac.window_s=6", "--vlac.window_negative_count=3",
             "--vlac.window_score_threshold=-12",
@@ -209,6 +210,7 @@ class RecordingLoopTest(unittest.TestCase):
         cfg = draccus.parse(HumanInloopRecordConfig, args=parsed_args)
         self.assertTrue(cfg.vlac.enable)
         self.assertFalse(cfg.recovery_execution_enabled)
+        self.assertFalse(cfg.recovery_language_auto_select)
         self.assertIsNone(cfg.recovery_policy)
         self.assertEqual(cfg.vlac.sample_interval_s, 0.5)
         self.assertEqual(cfg.vlac.consecutive_negative, 3)
@@ -348,6 +350,112 @@ class RecordingLoopTest(unittest.TestCase):
         self.assertEqual(monitor.poll_result.call_count, 2)
         self.assertEqual(monitor.request_analysis.call_count, 1)
         self.assertEqual(detector.update.call_count, 2)
+
+    def test_auto_select_disabled_keeps_original_until_selection_and_r(self):
+        from lerobot.scripts import recording_loop as loop
+
+        events = {
+            "exit_early": False,
+            "toggle_intervention": False,
+            "request_recovery": False,
+            "return_to_original": False,
+            "recovery_language_choice": None,
+        }
+        robot, detector = Mock(), Mock()
+        robot.action_features = {"joint.pos": float}
+        robot.get_observation.return_value = {
+            "head": np.zeros((8, 10, 3), dtype=np.uint8),
+            "joint.pos": 0.3,
+        }
+        dataset = Mock(fps=30, features={"action": {"names": ["joint.pos"]}})
+        policy, recovery_policy = Mock(), Mock()
+        policy.config.device = recovery_policy.config.device = "cpu"
+        teleop = Mock()
+        teleop.action_features = {"joint.pos": float}
+        teleop.get_action.return_value = {"joint.pos": 0.4}
+        monitor = Mock()
+        monitor.config.provider = "deepseek"
+        monitor.config.request_timeout_s = 30.0
+        monitor.request_analysis.return_value = 31
+        monitor.poll_result.return_value = {
+            "ok": True,
+            "failure_reason_id": "KETTLE_GRASP_FAILED",
+            "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+            "provider": "deepseek",
+            "evidence": "The gripper missed the kettle.",
+        }
+        detector.drain_intervention_events.side_effect = [
+            [{"source": "vlac", "kind": "negative_progress", "reason": "stalled"}],
+            [],
+            [],
+            [],
+        ]
+        action_calls = []
+        recovery_tasks = []
+        sleep_count = 0
+
+        def predict(*, policy, task, **kwargs):
+            action_calls.append(policy)
+            recovery_tasks.append(task)
+            return {"joint.pos": 1.0}
+
+        def schedule_confirmation(*args, **kwargs):
+            nonlocal sleep_count
+            sleep_count += 1
+            if sleep_count == 2:
+                events["recovery_language_choice"] = {
+                    "choice": 2,
+                    "failure_reason_id": "KETTLE_TIPPED_OVER",
+                    "recovery_language_id": "UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE",
+                    "recovery_language": (
+                        "Upright the kettle, grasp the kettle, and place it at the center of the green plate."
+                    ),
+                    "provider": "human",
+                }
+            elif sleep_count == 3:
+                events["request_recovery"] = True
+            elif sleep_count == 4:
+                events["exit_early"] = True
+
+        sync_executor = Mock()
+        with patch.object(loop, "build_dataset_frame", return_value={}), \
+             patch.object(loop, "_predict_policy_action_with_acp_inference", side_effect=predict), \
+             patch.object(loop, "make_robot_action", side_effect=lambda action, features: action), \
+             patch.object(loop, "precise_sleep", side_effect=schedule_confirmation):
+            loop.record_loop(
+                robot=robot,
+                events=events,
+                fps=30,
+                dataset=dataset,
+                policy=policy,
+                preprocessor=Mock(),
+                postprocessor=Mock(),
+                recovery_execution_enabled=True,
+                recovery_language_auto_select=False,
+                recovery_policy=recovery_policy,
+                recovery_preprocessor=Mock(),
+                recovery_postprocessor=Mock(),
+                control_time_s=5,
+                teleop=teleop,
+                policy_sync_executor=sync_executor,
+                teleop_action_processor=lambda x: x[0],
+                robot_action_processor=lambda x: x[0],
+                robot_observation_processor=lambda x: x,
+                vlac_detector=detector,
+                recovery_vlm_monitor=monitor,
+                single_task="place the kettle",
+            )
+
+        self.assertEqual(monitor.request_analysis.call_count, 1)
+        self.assertEqual(monitor.poll_result.call_count, 1)
+        self.assertEqual(action_calls, [policy, policy, policy, recovery_policy])
+        self.assertEqual(len(recovery_tasks), 4)
+        self.assertIn(
+            "Upright the kettle, grasp the kettle, and place it at the center of the green plate.",
+            recovery_tasks[-1],
+        )
+        self.assertNotIn("Align the gripper above the kettle", recovery_tasks[-1])
+        self.assertEqual(sync_executor.send_hold_action.call_count, 1)
 
     def test_recovery_policy_inference_error_holds_arms_instead_of_crashing(self):
         from lerobot.scripts import recording_loop as loop

@@ -2,7 +2,7 @@
 
 `qwenvl` 运行独立 Qwen3-VL-4B HTTP 服务；`evo-rl` 复用机器人已读取的 head RGB 图像，收到 VLAC/SAM2 干预事件后异步请求诊断。当前恢复切换使用触发时冻结的一张 head RGB 图像，不新增相机读取，也不做周期性终端状态打印。
 
-Qwen/DeepSeek 输出原因及固定英文恢复指令，用于终端展示和 JSONL 记录。配置恢复策略后，原始策略会在可操作的 VLAC/SAM2 事件发生时立即暂停，等待 VLM 返回三个固定恢复 language 之一，再启动恢复策略；`tracking_lost` 只产生告警，不直接触发切换。
+Qwen/DeepSeek 输出原因及固定英文恢复指令，用于终端展示和 JSONL 记录。默认情况下，原始策略会在可操作的 VLAC/SAM2 事件发生时立即暂停，并由 VLM 返回的三个固定恢复 language 之一直接启动恢复策略。关闭自动选择后，VLAC/SAM2 只在后台触发 VLM 分析，原始策略继续运行；VLM 结果仅作为建议显示，必须由操作员按下 `1`、`2` 或 `3` 选择 language，再按 `r` 才会暂停原始策略并启动恢复策略。`tracking_lost` 只产生告警，不直接触发切换。
 
 ## 启动服务
 
@@ -28,6 +28,7 @@ curl http://127.0.0.1:8765/health
 
 ```bash
 --recovery_execution_enabled=true \
+--recovery_language_auto_select=false \
 --recovery_policy.path=/path/to/recovery_policy \
 --recovery_vlm.enable=true \
 --recovery_vlm.service_url=http://127.0.0.1:8765/predict \
@@ -44,7 +45,9 @@ curl http://127.0.0.1:8765/health
 
 CPU 推理耗时需要实测，示例的 600 秒是 HTTP 等待上限，不是推理耗时保证。推理在后台执行；一个请求执行时最多保留一个待处理请求，新触发会更新待处理请求并合并待处理事件。诊断须结合 `frame_elapsed_s` 判断触发时刻。
 
-`--recovery_execution_enabled` 默认为 `false`：此时恢复模型不会加载或接管动作，录制沿用原有策略控制逻辑。设为 `true` 后，每个 episode 仍从原始策略开始；可操作的 VLAC/SAM2 事件或 `r` 会先暂停策略并保持两臂姿态，等待所选 provider 返回合法的固定恢复 language 后才运行恢复策略。恢复期间按 `p` 会先保持当前姿态，再切回原始策略。短暂 SAM2 tracking lost 仅告警；只有超过定位超时的持续丢失才触发一次 VLM 复核，不能直接当作物体放置失败。
+`--recovery_execution_enabled` 默认为 `false`：此时恢复模型不会加载或接管动作，录制沿用原有策略控制逻辑。设为 `true` 后，每个 episode 仍从原始策略开始；可操作的 VLAC/SAM2 事件或 `r` 会先暂停策略并保持两臂姿态，等待所选 provider 返回合法的固定恢复 language。
+
+`--recovery_language_auto_select` 默认为 `true`，保留现有行为：VLM 返回合法 language 后立即启动恢复策略。设为 `false` 时，VLAC/SAM2 或 `r` 只触发后台 VLM 分析，原始策略持续输出动作；终端显示 VLM 建议以及三个固定选项。操作员按 `1`、`2`、`3` 选择与 VLM 建议相同或不同的 language 时仍不会暂停机械臂，只有随后按 `r` 才会进入姿态保持并启动恢复策略。恢复期间按 `p` 会先保持当前姿态，再切回原始策略。短暂 SAM2 tracking lost 仅告警；只有超过定位超时的持续丢失才触发一次 VLM 复核，不能直接当作物体放置失败。
 
 ## 三类诊断规则
 
@@ -72,11 +75,12 @@ CPU 推理耗时需要实测，示例的 600 秒是 HTTP 等待上限，不是�
 
 ## 策略切换快捷键
 
-- `r`：仅当原始策略正在运行且未处于旧 `i` 人工介入状态时有效。立即停止原始策略动作推理，向 Qwen/DeepSeek 请求当前状态分析；VLM 返回合法固定 language 后才启动恢复策略。
+- `r`：仅当原始策略正在运行且未处于旧 `i` 人工介入状态时有效。自动选择开启时，立即暂停原始策略并请求 VLM，返回合法固定 language 后启动恢复策略。自动选择关闭时，若尚未有 VLM 建议则只发起后台分析且原始策略继续运行；若已有 `1/2/3` 选择，则保持当前姿态并切换到所选恢复 language。
+- `1/2/3`：仅在 `--recovery_language_auto_select=false` 且 VLM 已返回建议后有效，用于选择三个固定恢复 language，但不会立即切换；之后还需要按 `r`。VLM 建议项会在终端标记。
 - `p`：恢复策略运行或恢复 VLM 分析等待期间有效，取消恢复流程并重置两套策略缓存，切回原始策略。
 - 旧的 `i`、方向键、`Esc`、episode 标注键规则保持不变；配置中的旧干预/标注按键不能使用 `r` 或 `p`。
 
-VLAC 和 SAM2 在原始策略、VLM 分析等待、恢复策略及旧 `i` 人工介入期间持续运行。`placement_tracking_lost` 只在终端显示“仅告警”，短时间内恢复时不切换策略；只有后续产生真正的放置偏移事件才会进入自动恢复切换。
+VLAC 和 SAM2 在原始策略、VLM 分析等待、恢复策略及旧 `i` 人工介入期间持续运行。短时间 `placement_tracking_lost` 只显示告警且不切换策略；超过定位超时的持续丢失会显示持续告警并请求 VLM 复核，但不会直接等同于物体放置失败。
 
 ## 日志与验证
 
