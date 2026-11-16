@@ -263,10 +263,28 @@ def prepare_frame_value(value: Any, feature: dict[str, Any]) -> Any:
         value = value.detach().cpu().numpy()
     array = np.asarray(value)
     expected_shape = tuple(feature.get("shape", ()))
-    if feature["dtype"] in {"image", "video"} and array.ndim == 3:
-        if array.shape == (expected_shape[2], expected_shape[0], expected_shape[1]):
+    if feature["dtype"] in {"image", "video"}:
+        if array.ndim != 3 or len(expected_shape) != 3:
+            raise ValueError(
+                f"Expected one image frame with shape (channels, height, width) or "
+                f"(height, width, channels), got {array.shape}: {feature}"
+            )
+        names = list(feature.get("names") or [])
+        if {"height", "width", "channels"}.issubset(names):
+            height = expected_shape[names.index("height")]
+            width = expected_shape[names.index("width")]
+            channels = expected_shape[names.index("channels")]
+        else:
+            channels, height, width = expected_shape
+        expected_hwc = (height, width, channels)
+        expected_chw = (channels, height, width)
+        if array.shape == expected_chw:
             array = np.moveaxis(array, 0, -1)
-        return array
+        if array.shape != expected_hwc:
+            raise ValueError(
+                f"Cannot convert image frame from {array.shape} to {expected_hwc}: {feature}"
+            )
+        return np.ascontiguousarray(array)
     if expected_shape and array.shape != expected_shape:
         try:
             return array.reshape(expected_shape)
@@ -275,6 +293,41 @@ def prepare_frame_value(value: Any, feature: dict[str, Any]) -> Any:
                 f"Cannot reshape source feature from {array.shape} to {expected_shape}: {feature}"
             ) from exc
     return array
+
+
+def select_video_frame(
+    video_batch: Any,
+    batch_offset: int,
+    batch_size: int,
+    video_key: str,
+) -> np.ndarray:
+    """Select one frame while preserving a squeezed single-frame batch.
+
+    ``LeRobotDataset._query_videos`` squeezes the leading batch dimension. A
+    one-frame batch therefore arrives as a single HWC/CHW image rather than a
+    one-element NHWC/NCHW batch.
+    """
+    if batch_size < 1 or not 0 <= batch_offset < batch_size:
+        raise ValueError(
+            f"Invalid video batch offset {batch_offset} for batch size {batch_size} ({video_key})"
+        )
+    if hasattr(video_batch, "detach"):
+        video_batch = video_batch.detach().cpu().numpy()
+    array = np.asarray(video_batch)
+
+    if array.ndim == 4:
+        if array.shape[0] != batch_size:
+            raise ValueError(
+                f"Video batch for {video_key!r} contains {array.shape[0]} frames, "
+                f"expected {batch_size}: shape={array.shape}"
+            )
+        return array[batch_offset]
+    if batch_size == 1 and array.ndim == 3:
+        return array
+    raise ValueError(
+        f"Expected a frame batch with shape (frames, height, width, channels) or a "
+        f"squeezed single frame for {video_key!r}, got shape {array.shape}"
+    )
 
 
 def extract(args: argparse.Namespace) -> dict[str, Any]:
@@ -353,7 +406,15 @@ def extract(args: argparse.Namespace) -> dict[str, Any]:
                     }
                     frame.update(
                         {
-                            key: prepare_frame_value(videos[key][batch_offset], features[key])
+                            key: prepare_frame_value(
+                                select_video_frame(
+                                    videos[key],
+                                    batch_offset,
+                                    len(batch_relative),
+                                    key,
+                                ),
+                                features[key],
+                            )
                             for key in video_keys
                         }
                     )
