@@ -1,8 +1,8 @@
 # Qwen3-VL 水壶失败诊断与固定恢复 language
 
-`qwenvl` 运行独立 Qwen3-VL-4B HTTP 服务；`evo-rl` 复用机器人已读取的 head RGB 图像，收到 VLAC/SAM2 干预事件后异步请求诊断。head 历史图像在每个 episode 内持续采样，但仅在检测器触发时发送请求。
+`qwenvl` 运行独立 Qwen3-VL-4B HTTP 服务；`evo-rl` 复用机器人已读取的 head RGB 图像，收到 VLAC/SAM2 干预事件后异步请求诊断。当前恢复切换使用触发时冻结的一张 head RGB 图像，不新增相机读取，也不做周期性终端状态打印。
 
-Qwen 输出原因及固定英文恢复指令，用于终端展示和 JSONL 记录。当前实现不会自动执行恢复动作，也不会自动把建议写成 LeRobot 数据集的 task 标注。
+Qwen/DeepSeek 输出原因及固定英文恢复指令，用于终端展示和 JSONL 记录。配置恢复策略后，原始策略会在可操作的 VLAC/SAM2 事件发生时立即暂停，等待 VLM 返回三个固定恢复 language 之一，再启动恢复策略；`tracking_lost` 只产生告警，不直接触发切换。
 
 ## 启动服务
 
@@ -27,6 +27,8 @@ curl http://127.0.0.1:8765/health
 在原有 `lerobot-human-inloop-record` 命令后追加或替换以下选项，保留机器人、VLA、VLAC 和 SAM2 配置：
 
 ```bash
+--recovery_execution_enabled=true \
+--recovery_policy.path=/path/to/recovery_policy \
 --recovery_vlm.enable=true \
 --recovery_vlm.service_url=http://127.0.0.1:8765/predict \
 --recovery_vlm.camera_keys='[head]' \
@@ -38,9 +40,11 @@ curl http://127.0.0.1:8765/health
 --recovery_vlm.output_path=./outputs/kettle_recovery_vlm.jsonl
 ```
 
-默认每秒保留一帧，保留最近 8 秒，单次请求最多 9 帧。触发时额外纳入当前图像，按时间排序并受帧数上限约束。历史帧复制保存，不受相机复用缓冲区影响；episode 开始/结束时清空历史。episode 刚开始时按已有帧数发送，不复制图像来凑满序列。`max_frames` 可设为 3–16；实际时间跨度取决于采样间隔、帧数上限和 episode 已持续时间。
+`sample_interval_s`、`history_duration_s` 和 `max_frames` 保留为兼容参数；当前切换请求只冻结并发送触发当轮的一张 head 图像。图像复制保存，不受相机复用缓冲区影响。
 
-CPU 多帧推理耗时需要实测，示例的 600 秒是 HTTP 等待上限，不是推理耗时保证。推理在后台执行；一个请求执行时最多保留一个待处理片段，新触发会更新待处理片段并合并待处理事件。合并请求使用最新触发的图像窗口，不保证覆盖更早事件发生时的全部动作；诊断须结合 `frame_elapsed_s` 判断有效时间范围。
+CPU 推理耗时需要实测，示例的 600 秒是 HTTP 等待上限，不是推理耗时保证。推理在后台执行；一个请求执行时最多保留一个待处理请求，新触发会更新待处理请求并合并待处理事件。诊断须结合 `frame_elapsed_s` 判断触发时刻。
+
+`--recovery_execution_enabled` 默认为 `false`：此时恢复模型不会加载或接管动作，录制沿用原有策略控制逻辑。设为 `true` 后，每个 episode 仍从原始策略开始；可操作的 VLAC/SAM2 事件或 `r` 会先暂停策略并保持两臂姿态，等待所选 provider 返回合法的固定恢复 language 后才运行恢复策略。恢复期间按 `p` 会先保持当前姿态，再切回原始策略。短暂 SAM2 tracking lost 仅告警；只有超过定位超时的持续丢失才触发一次 VLM 复核，不能直接当作物体放置失败。
 
 ## 三类诊断规则
 
@@ -65,6 +69,14 @@ CPU 多帧推理耗时需要实测，示例的 600 秒是 HTTP 等待上限，�
 | `GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE` | Align the gripper above the kettle, grasp the kettle, and place it at the center of the green plate. |
 | `UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE` | Upright the kettle, grasp the kettle, and place it at the center of the green plate. |
 | `REGRASP_KETTLE_AND_CENTER_ON_PLATE` | Regrasp the kettle and place it at the center of the green plate. |
+
+## 策略切换快捷键
+
+- `r`：仅当原始策略正在运行且未处于旧 `i` 人工介入状态时有效。立即停止原始策略动作推理，向 Qwen/DeepSeek 请求当前状态分析；VLM 返回合法固定 language 后才启动恢复策略。
+- `p`：恢复策略运行或恢复 VLM 分析等待期间有效，取消恢复流程并重置两套策略缓存，切回原始策略。
+- 旧的 `i`、方向键、`Esc`、episode 标注键规则保持不变；配置中的旧干预/标注按键不能使用 `r` 或 `p`。
+
+VLAC 和 SAM2 在原始策略、VLM 分析等待、恢复策略及旧 `i` 人工介入期间持续运行。`placement_tracking_lost` 只在终端显示“仅告警”，短时间内恢复时不切换策略；只有后续产生真正的放置偏移事件才会进入自动恢复切换。
 
 ## 日志与验证
 

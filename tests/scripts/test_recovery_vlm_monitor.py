@@ -65,6 +65,19 @@ class RecoveryVLMTests(unittest.TestCase):
         self.assertEqual([int(item["frame"][0, 0, 0]) for item in job["frames"]], [10])
         self.assertEqual(self.events()[0]["event"], "intervention_detected")
 
+    def test_trigger_returns_request_id_and_result_poll_is_request_scoped(self):
+        request_id = self.monitor.update({"head": self.frame}, self.trigger, now=101)
+        self.assertIsInstance(request_id, int)
+        self.monitor._results[request_id] = {
+            "ok": True,
+            "request_id": request_id,
+            "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+        }
+        self.assertIsNone(self.monitor.poll_result(request_id + 1))
+        result = self.monitor.poll_result(request_id)
+        self.assertEqual(result["request_id"], request_id)
+        self.assertIsNone(self.monitor.poll_result(request_id))
+
     def test_trigger_includes_current_frame_between_sample_times(self):
         self.update(100)
         self.update(101)

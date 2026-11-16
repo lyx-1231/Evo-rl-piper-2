@@ -887,12 +887,23 @@ class VLACInterventionDetector:
 
     def _queue_intervention(self, source: str, kind: str, reason: str, now: float) -> None:
         """Log and publish one detector decision for the Recovery VLM path."""
-        log_message = f"需要人工干预：{source.upper()} {reason}"
-        LOGGER.warning("%s。", log_message)
+        persistent_tracking_loss = source == "sam2" and kind == "placement_tracking_lost"
+        if persistent_tracking_loss:
+            LOGGER.warning(
+                "SAM2 跟踪持续丢失：%s；请求 VLM 复核，但不直接判定物体放置失败。",
+                reason,
+            )
+            log_message = f"SAM2 persistent tracking warning: {reason}"
+        else:
+            log_message = f"需要人工干预：{source.upper()} {reason}"
+            LOGGER.warning("%s。", log_message)
         self._intervention_events.append({
             "source": source,
             "kind": kind,
             "reason": reason,
+            # The placement verifier emits this event only after its localization
+            # timeout. Short tracking interruptions do not produce it.
+            "persistent": persistent_tracking_loss,
             "log": f"{log_message}。",
             "timestamp": now,
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -901,7 +912,7 @@ class VLACInterventionDetector:
 
     def _warn(self, message: str, now: float) -> None:
         if now - self._last_warning_t >= 10.0:
-            LOGGER.debug("VLAC: %s", message)
+            LOGGER.warning("VLAC: %s", message)
             self._last_warning_t = now
 
     def _send(self, payload: dict) -> None:

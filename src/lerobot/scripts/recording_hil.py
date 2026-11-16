@@ -205,6 +205,19 @@ class PolicySyncDualArmExecutor:
         teleop_future.result()
         return sent_action
 
+    def send_hold_action(self, follower_action: RobotAction, leader_action: RobotAction) -> RobotAction:
+        """Command each arm to its own measured pose while a strategy is paused."""
+        if self._pool is None:
+            sent_action = self.robot.send_action(follower_action)
+            self.teleop.send_feedback(leader_action)
+            return sent_action
+
+        robot_future = self._pool.submit(self.robot.send_action, follower_action)
+        teleop_future = self._pool.submit(self.teleop.send_feedback, leader_action)
+        sent_action = robot_future.result()
+        teleop_future.result()
+        return sent_action
+
     def shutdown(self) -> None:
         if self._pool is not None:
             self._pool.shutdown(wait=True)

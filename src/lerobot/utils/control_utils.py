@@ -78,12 +78,14 @@ class TTYKeyboardListener:
         episode_success_key: str | None,
         episode_failure_key: str | None,
         recovery_language_labeling_enabled: bool = False,
+        recovery_execution_enabled: bool = False,
     ):
         self.events = events
         self.intervention_toggle_key = intervention_toggle_key.lower()
         self.episode_success_key = episode_success_key.lower() if episode_success_key else None
         self.episode_failure_key = episode_failure_key.lower() if episode_failure_key else None
         self.recovery_language_labeling_enabled = recovery_language_labeling_enabled
+        self.recovery_execution_enabled = recovery_execution_enabled
         self._fd = sys.stdin.fileno()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -171,6 +173,12 @@ class TTYKeyboardListener:
             self._last_intervention_time = now
             print(f"'{self.intervention_toggle_key}' key pressed. Toggling intervention mode...")
             self.events["toggle_intervention"] = True
+        elif self.recovery_execution_enabled and normalized == "r":
+            print("'r' key pressed. Requesting recovery strategy...")
+            self.events["request_recovery"] = True
+        elif self.recovery_execution_enabled and normalized == "p":
+            print("'p' key pressed. Requesting return to original strategy...")
+            self.events["return_to_original"] = True
         elif self.recovery_language_labeling_enabled and normalized in {"1", "2", "3"}:
             choice = RECOVERY_LANGUAGE_CHOICES[int(normalized)]
             self.events["recovery_language_choice"] = {
@@ -249,6 +257,7 @@ def init_keyboard_listener(
     episode_success_key: str | None = None,
     episode_failure_key: str | None = None,
     recovery_language_labeling_enabled: bool = False,
+    recovery_execution_enabled: bool = False,
 ):
     """
     Initializes a non-blocking keyboard listener for real-time user interaction.
@@ -271,6 +280,8 @@ def init_keyboard_listener(
     events["rerecord_episode"] = False
     events["stop_recording"] = False
     events["toggle_intervention"] = False
+    events["request_recovery"] = False
+    events["return_to_original"] = False
     events["episode_outcome"] = None
     events["recovery_language_choice"] = None
 
@@ -301,6 +312,12 @@ def init_keyboard_listener(
                     last_intervention_time[0] = now
                     print(f"'{intervention_toggle_key}' key pressed. Toggling intervention mode...")
                     events["toggle_intervention"] = True
+                elif recovery_execution_enabled and hasattr(key, "char") and key.char and key.char.lower() == "r":
+                    print("'r' key pressed. Requesting recovery strategy...")
+                    events["request_recovery"] = True
+                elif recovery_execution_enabled and hasattr(key, "char") and key.char and key.char.lower() == "p":
+                    print("'p' key pressed. Requesting return to original strategy...")
+                    events["return_to_original"] = True
                 elif (
                     recovery_language_labeling_enabled
                     and hasattr(key, "char")
@@ -350,6 +367,7 @@ def init_keyboard_listener(
             episode_success_key=episode_success_key,
             episode_failure_key=episode_failure_key,
             recovery_language_labeling_enabled=recovery_language_labeling_enabled,
+            recovery_execution_enabled=recovery_execution_enabled,
         )
         listener.start()
         logging.warning(

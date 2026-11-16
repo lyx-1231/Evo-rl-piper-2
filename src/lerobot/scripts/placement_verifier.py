@@ -314,8 +314,10 @@ class PlacementVerifier:
         if (self.monitor.check_timeout(now) == "tracking_lost"
                 and now - self._last_alert >= self.config.alert_cooldown_s):
             self._last_alert = now
-            LOGGER.warning("需要人工干预：连续 %.1f 秒未获得有效中心定位，请人工检查当前放置。",
-                           self.config.localization_timeout_s)
+            LOGGER.warning(
+                "SAM2 跟踪告警：连续 %.1f 秒未获得有效中心定位；继续观察定位是否恢复，不据此判定放置失败。",
+                self.config.localization_timeout_s,
+            )
 
     def _send(self, payload):
         view = memoryview((json.dumps(payload, allow_nan=False) + "\n").encode())

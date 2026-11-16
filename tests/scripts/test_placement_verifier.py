@@ -1,6 +1,7 @@
 """Center-only placement decisions, isolated IPC and VLAC event integration."""
 
 from pathlib import Path
+import logging
 import sys
 import tempfile
 import time
@@ -149,14 +150,15 @@ class PlacementProcessTest(unittest.TestCase):
                 self.verifier.poll_results(timestamp)
             self.assertEqual(self.verifier.monitor.state, "success")
 
-    def test_no_response_triggers_explicit_localization_alert(self):
+    def test_no_response_warns_without_calling_placement_a_failure(self):
         self.verifier.trigger(0)
         with patch("lerobot.scripts.placement_verifier.LOGGER.warning") as warning:
             self.verifier.poll_results(2)
             warning.assert_not_called()
             self.verifier.poll_results(3)
-            self.assertIn("需要人工干预", warning.call_args.args[0])
-            self.assertNotIn("继续观察", warning.call_args.args[0])
+            self.assertIn("跟踪告警", warning.call_args.args[0])
+            self.assertIn("继续观察", warning.call_args.args[0])
+            self.assertNotIn("需要人工干预", warning.call_args.args[0])
 
 
 class PlacementVLACIntegrationTest(unittest.TestCase):
@@ -226,6 +228,23 @@ class PlacementVLACIntegrationTest(unittest.TestCase):
         repeated = self.detector.drain_intervention_events()
         self.assertEqual(len(repeated), 1)
         self.assertEqual(repeated[0]["kind"], "placement_misaligned")
+
+    def test_sam2_tracking_loss_is_warning_only(self):
+        with self.assertLogs("lerobot.scripts.vlac_intervention_detector", logging.WARNING) as logs:
+            self.detector._queue_intervention(
+                "sam2",
+                "placement_tracking_lost",
+                "lost localization while verifying kettle placement",
+                now=1.0,
+            )
+
+        self.assertIn("跟踪持续丢失", logs.output[0])
+        self.assertIn("请求 VLM 复核", logs.output[0])
+        self.assertIn("不直接判定物体放置失败", logs.output[0])
+        self.assertNotIn("需要人工干预", logs.output[0])
+        event = self.detector.drain_intervention_events()[0]
+        self.assertEqual(event["kind"], "placement_tracking_lost")
+        self.assertTrue(event["persistent"])
 
     def test_placement_cli_parameters_parse(self):
         import draccus

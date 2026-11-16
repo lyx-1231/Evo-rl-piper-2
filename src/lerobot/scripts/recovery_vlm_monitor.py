@@ -172,6 +172,8 @@ class RecoveryVLMMonitor:
         self._sample_count = 0
         self._write_lock = threading.Lock()
         self._latest_label: dict[str, str] | None = None
+        self._next_request_id = 1
+        self._results: dict[int, dict[str, Any]] = {}
         self.run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
     def start(self) -> None:
@@ -210,11 +212,18 @@ class RecoveryVLMMonitor:
         self._sample_count = 0
         with self._write_lock:
             self._latest_label = None
+            self._results.clear()
 
     def get_latest_recovery_label(self) -> dict[str, str] | None:
         """Return the latest usable three-class diagnosis for the current episode."""
         with self._write_lock:
             return None if self._latest_label is None else dict(self._latest_label)
+
+    def poll_result(self, request_id: int) -> dict[str, Any] | None:
+        """Consume one result for a specific request, without reusing stale labels."""
+        with self._write_lock:
+            result = self._results.pop(int(request_id), None)
+        return None if result is None else dict(result)
 
     def end_episode(self) -> None:
         self._active = False
@@ -232,9 +241,9 @@ class RecoveryVLMMonitor:
         observation: dict[str, Any],
         trigger_events: list[dict[str, Any]] | None = None,
         now: float | None = None,
-    ) -> None:
+    ) -> int | None:
         if not self._active:
-            return
+            return None
         now = time.monotonic() if now is None else now
         elapsed_s = 0.0 if self._episode_started_t is None else now - self._episode_started_t
         if trigger_events:
@@ -269,11 +278,11 @@ class RecoveryVLMMonitor:
                     })
                 except Exception:
                     LOGGER.exception("Recovery VLM could not write skipped-inference event; recording continues.")
-            return
+            return None
         # Freeze the observation immediately at the trigger, never in the HTTP
         # worker: camera buffers may be reused before slow inference starts.
         snapshot = [{"elapsed_s": elapsed_s, "frame": np.array(frame, copy=True, order="C")}]
-        self._enqueue_job({
+        return self._enqueue_job({
             "episode_index": self._episode_index,
             "attempt_index": self._attempt_index,
             "elapsed_s": elapsed_s,
@@ -282,15 +291,31 @@ class RecoveryVLMMonitor:
             "trigger_events": trigger_events,
         })
 
-    def _enqueue_job(self, job: dict[str, Any]) -> None:
+    def request_analysis(
+        self,
+        observation: dict[str, Any],
+        trigger_events: list[dict[str, Any]],
+        now: float | None = None,
+    ) -> int | None:
+        """Queue an explicit manual recovery diagnosis using the current head frame."""
+        return self.update(observation, trigger_events=trigger_events, now=now)
+
+    def _enqueue_job(self, job: dict[str, Any]) -> int:
+        with self._write_lock:
+            request_id = self._next_request_id
+            self._next_request_id += 1
+        job["request_ids"] = [request_id]
+        job["request_id"] = request_id
         try:
             pending = self._jobs.get_nowait()
         except queue.Empty:
             pending = None
         if pending is not None:
             job["trigger_events"] = [*pending["trigger_events"], *job["trigger_events"]]
+            job["request_ids"] = [*pending.get("request_ids", [pending.get("request_id")]), *job["request_ids"]]
             self._jobs.task_done()
         self._jobs.put_nowait(job)
+        return request_id
 
     def close(self) -> None:
         self._active = False
@@ -588,6 +613,8 @@ class RecoveryVLMMonitor:
             event = {
                 "event": "prediction", "run_id": self.run_id,
                 "provider": self.config.provider,
+                "request_id": job.get("request_id"),
+                "request_ids": job.get("request_ids", [job.get("request_id")]),
                 "episode_index": job["episode_index"], "attempt_index": job["attempt_index"],
                 "sample_index": job["sample_index"], "elapsed_s": round(job["elapsed_s"], 3),
                 "trigger_events": job["trigger_events"],
@@ -609,6 +636,16 @@ class RecoveryVLMMonitor:
                             "recovery_language": RECOVERY_LANGUAGES[recovery_language_id],
                             "provider": self.config.provider,
                         }
+                result_for_controller = {
+                    "ok": True,
+                    "request_id": job.get("request_id"),
+                    **result,
+                    "provider": self.config.provider,
+                }
+                with self._write_lock:
+                    for request_id in job.get("request_ids", [job.get("request_id")]):
+                        if request_id is not None:
+                            self._results[int(request_id)] = result_for_controller
                 log_result = LOGGER.warning if result["failure_detected"] else LOGGER.info
                 log_result(
                     "Recovery VLM episode=%s provider=%s: judgment=%s, recovery_id=%s, "
@@ -620,6 +657,16 @@ class RecoveryVLMMonitor:
             except Exception as exc:
                 LOGGER.exception("Recovery VLM request failed; recording continues.")
                 event.update({"event": "inference_error", "error": f"{type(exc).__name__}: {exc}"})
+                error_result = {
+                    "ok": False,
+                    "request_id": job.get("request_id"),
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "provider": self.config.provider,
+                }
+                with self._write_lock:
+                    for request_id in job.get("request_ids", [job.get("request_id")]):
+                        if request_id is not None:
+                            self._results[int(request_id)] = error_result
             try:
                 self._emit(event)
             except Exception:

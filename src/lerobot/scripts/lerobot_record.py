@@ -215,6 +215,10 @@ class RecordConfig:
     teleop: TeleoperatorConfig | None = None
     # Whether to control the robot with a policy
     policy: PreTrainedConfig | None = None
+    # Optional policy used after the VLM selects one of the fixed recovery languages.
+    recovery_policy: PreTrainedConfig | None = None
+    # Opt in to automatic/keyboard recovery execution; otherwise keep advisory-only behavior.
+    recovery_execution_enabled: bool = False
     # Display all cameras on screen
     display_data: bool = False
     # Display data on a remote Rerun server
@@ -268,6 +272,7 @@ class RecordConfig:
     def __post_init__(self):
         # HACK: We parse again the cli args here to get the pretrained path if there was one.
         policy_path = parser.get_path_arg("policy")
+        recovery_policy_path = parser.get_path_arg("recovery_policy")
 
         if policy_path:
             cli_overrides = parser.get_cli_overrides("policy")
@@ -275,11 +280,27 @@ class RecordConfig:
             self.policy = PreTrainedConfig.from_pretrained(policy_path, cli_overrides=cli_overrides)
             self.policy.pretrained_path = policy_path
 
+        if recovery_policy_path and self.recovery_execution_enabled:
+            cli_overrides = parser.get_cli_overrides("recovery_policy")
+            self.recovery_policy = PreTrainedConfig.from_pretrained(
+                recovery_policy_path, cli_overrides=cli_overrides
+            )
+            self.recovery_policy.pretrained_path = recovery_policy_path
+
         if self.teleop is None and self.policy is None:
             raise ValueError("Choose a policy, a teleoperator or both to control the robot")
+        if self.recovery_execution_enabled:
+            if self.policy is None or self.recovery_policy is None:
+                raise ValueError("`recovery_execution_enabled=true` requires both `policy.path` and `recovery_policy.path`.")
+            if not self.recovery_vlm.enable:
+                raise ValueError("`recovery_execution_enabled=true` requires `recovery_vlm.enable=true`.")
+            if self.teleop is None:
+                raise ValueError("`recovery_execution_enabled=true` requires a teleoperator so both arms can be controlled.")
         sanity_check_bimanual_piper_pair(self.robot, self.teleop)
         if not self.intervention_toggle_key or len(self.intervention_toggle_key) != 1:
             raise ValueError("`intervention_toggle_key` must be a single character.")
+        if self.recovery_execution_enabled and self.intervention_toggle_key.lower() in {"r", "p"}:
+            raise ValueError("`intervention_toggle_key` cannot be r or p; those keys are reserved for strategy switching.")
 
         if self.enable_episode_outcome_labeling:
             label_key_bindings = {
@@ -289,6 +310,8 @@ class RecordConfig:
             for key_name, key_value in label_key_bindings.items():
                 if not key_value or len(key_value) != 1:
                     raise ValueError(f"`{key_name}` must be a single character.")
+                if self.recovery_execution_enabled and key_value.lower() in {"r", "p"}:
+                    raise ValueError(f"`{key_name}` cannot be r or p; those keys are reserved for strategy switching.")
 
             normalized_keys = [
                 self.intervention_toggle_key.lower(),
@@ -329,7 +352,7 @@ class RecordConfig:
     @classmethod
     def __get_path_fields__(cls) -> list[str]:
         """This enables the parser to load config from the policy using `--policy.path=local/dir`"""
-        return ["policy"]
+        return ["policy", "recovery_policy"]
 
 
 def _ensure_human_inloop_compatible_features(
@@ -457,6 +480,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
             )
 
         # Load pretrained policy
+        original_policy_device = None if cfg.policy is None else cfg.policy.device
         policy = None if cfg.policy is None else make_policy(cfg.policy, ds_meta=dataset.meta)
         preprocessor = None
         postprocessor = None
@@ -469,6 +493,31 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                 dataset_stats=rename_stats(dataset.meta.stats, cfg.dataset.rename_map),
                 preprocessor_overrides={
                     "device_processor": {"device": cfg.policy.device},
+                    "rename_observations_processor": {"rename_map": cfg.dataset.rename_map},
+                },
+            )
+
+        recovery_policy = None
+        recovery_preprocessor = None
+        recovery_postprocessor = None
+        recovery_device = None
+        if cfg.recovery_execution_enabled:
+            # Keep only the original policy resident on the inference GPU during
+            # normal execution. PI05 checkpoints are too large to keep both
+            # policies alongside VLAC/SAM2 on a 24 GB GPU. The recovery policy
+            # is moved to the GPU only after the VLM has returned a valid label.
+            recovery_device = cfg.recovery_policy.device
+            cfg.recovery_policy.device = "cpu"
+            try:
+                recovery_policy = make_policy(cfg.recovery_policy, ds_meta=dataset.meta)
+            finally:
+                cfg.recovery_policy.device = recovery_device
+            recovery_preprocessor, recovery_postprocessor = make_pre_post_processors(
+                policy_cfg=cfg.recovery_policy,
+                pretrained_path=cfg.recovery_policy.pretrained_path,
+                dataset_stats=rename_stats(dataset.meta.stats, cfg.dataset.rename_map),
+                preprocessor_overrides={
+                    "device_processor": {"device": cfg.recovery_policy.device},
                     "rename_observations_processor": {"rename_map": cfg.dataset.rename_map},
                 },
             )
@@ -522,6 +571,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
             if getattr(color_mode, "value", color_mode) != "rgb":
                 raise ValueError("VLAC requires the monitored camera to use color_mode=rgb.")
             vlac_detector = VLACInterventionDetector(vlac_config, task=cfg.dataset.single_task)
+            vlac_detector.recovery_execution_enabled = cfg.recovery_execution_enabled
             # Load and warm up VLAC before the robot/camera is connected.
             vlac_detector.start()
 
@@ -566,7 +616,14 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                 parallel_dispatch=cfg.policy_sync_parallel,
             )
 
+        if cfg.recovery_execution_enabled and policy_sync_executor is None:
+            raise ValueError(
+                "Recovery execution requires synchronized original/recovery policy outputs; "
+                "enable `policy_sync_to_teleop` (the human-inloop command does this automatically)."
+            )
+
         listener, events = init_keyboard_listener(
+            recovery_execution_enabled=cfg.recovery_execution_enabled,
             intervention_toggle_key=cfg.intervention_toggle_key,
             episode_success_key=cfg.episode_success_key if cfg.enable_episode_outcome_labeling else None,
             episode_failure_key=cfg.episode_failure_key if cfg.enable_episode_outcome_labeling else None,
@@ -582,6 +639,8 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                 events["exit_early"] = False
                 events["episode_outcome"] = None
                 events["recovery_language_choice"] = None
+                events["request_recovery"] = False
+                events["return_to_original"] = False
                 if events["stop_recording"]:
                     break
                 log_say(f"Recording episode {dataset.num_episodes}", cfg.play_sounds)
@@ -601,6 +660,12 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                         policy=policy,
                         preprocessor=preprocessor,
                         postprocessor=postprocessor,
+                        recovery_execution_enabled=cfg.recovery_execution_enabled,
+                        recovery_policy=recovery_policy,
+                        recovery_preprocessor=recovery_preprocessor,
+                        recovery_postprocessor=recovery_postprocessor,
+                        recovery_policy_device=recovery_device,
+                        original_policy_device=original_policy_device,
                         dataset=dataset,
                         control_time_s=cfg.dataset.episode_time_s,
                         single_task=cfg.dataset.single_task,
