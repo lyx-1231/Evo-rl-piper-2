@@ -397,9 +397,32 @@ class RecoveryVLMMonitor:
             kind = str(event.get("kind", "")).lower()
             if source == "sam2" and kind == "placement_tracking_lost":
                 return "sam2_tracking_lost"
-            if source == "vlac" and kind in {"value_stalled", "negative_progress", "stall"}:
+            if source == "vlac" and kind in {
+                "value_stalled",
+                "negative_progress",
+                "stall",
+                "stalled",
+                "regressed",
+                "stage1_timeout",
+                "stage2_timeout",
+            }:
                 return "vlac_stalled"
         return "none"
+
+    @staticmethod
+    def _detector_prompt_context(trigger_events: list[dict[str, Any]]) -> str:
+        lines = []
+        for event in trigger_events:
+            previous_language = event.get("previous_recovery_language_id")
+            if not previous_language:
+                continue
+            source = str(event.get("source", "unknown"))
+            kind = str(event.get("kind", "unknown"))
+            reason = str(event.get("reason", "")).strip()
+            line = f"{source}/{kind}: {reason}" if reason else f"{source}/{kind}"
+            line += f"; 当前恢复 language={previous_language}，必须选择其他 language"
+            lines.append(line)
+        return "\n".join(lines)
 
     @staticmethod
     def _has_sam2_placement_misalignment(job: dict[str, Any]) -> bool:
@@ -424,7 +447,7 @@ class RecoveryVLMMonitor:
         )
         return constrained
 
-    def _build_single_image_prompt(self, trigger: str = "none") -> str:
+    def _build_single_image_prompt(self, trigger: str = "none", context: str = "") -> str:
         """Load the benchmark prompt so rollout and standalone tests cannot diverge."""
         try:
             from recovery_vlm_single_image import build_prompt
@@ -438,7 +461,7 @@ class RecoveryVLMMonitor:
                 raise RuntimeError(
                     f"Could not import the shared recovery prompt from {shared_scripts}"
                 ) from exc
-        return build_prompt(self.task, trigger, "")
+        return build_prompt(self.task, trigger, context)
 
     @staticmethod
     def _extract_deepseek_content(response_json: dict[str, Any]) -> str:
@@ -502,8 +525,10 @@ class RecoveryVLMMonitor:
     def _infer_deepseek(self, job: dict[str, Any]) -> dict[str, Any]:
         frame = job["frames"][0]["frame"]
         image_data_url = f"data:image/jpeg;base64,{self._encode_image(frame)}"
+        trigger_events = job["trigger_events"]
         prompt = self._build_single_image_prompt(
-            self._detector_prompt_trigger(job["trigger_events"])
+            self._detector_prompt_trigger(trigger_events),
+            self._detector_prompt_context(trigger_events),
         )
 
         def call(text_prompt: str) -> tuple[str, dict[str, Any]]:

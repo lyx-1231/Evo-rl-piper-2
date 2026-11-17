@@ -89,6 +89,18 @@ class RecoveryVLMTests(unittest.TestCase):
         self.update(101.5)
         self.assertTrue(self.monitor._jobs.empty(), "sampling alone must not call Qwen")
 
+    def test_replan_trigger_requires_a_different_recovery_language_in_prompt(self):
+        trigger = [{
+            "source": "vlac",
+            "kind": "stalled",
+            "reason": "recovery made no progress",
+            "previous_recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+        }]
+        self.assertEqual(self.monitor._detector_prompt_trigger(trigger), "vlac_stalled")
+        context = self.monitor._detector_prompt_context(trigger)
+        self.assertIn("GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE", context)
+        self.assertIn("必须选择其他 language", context)
+
     def test_new_episode_does_not_reuse_old_frames(self):
         self.update(100)
         with patch("lerobot.scripts.recovery_vlm_monitor.time.monotonic", return_value=200):

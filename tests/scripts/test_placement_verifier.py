@@ -246,6 +246,25 @@ class PlacementVLACIntegrationTest(unittest.TestCase):
         self.assertEqual(event["kind"], "placement_tracking_lost")
         self.assertTrue(event["persistent"])
 
+    def test_recovery_completion_requires_vlac_and_sam2_confirmation(self):
+        self.detector._recovery_segment_active = True
+        self.detector._value_state = "likely_complete"
+        self.detector._placement.monitor.state = "success"
+        self.detector.recovery_completion_confirm_s = 2.0
+
+        self.detector._update_recovery_completion(10.0)
+        self.detector._update_recovery_completion(11.9)
+        self.assertFalse(self.detector.get_recovery_completion_status()["confirmed"])
+
+        self.detector._update_recovery_completion(12.0)
+        status = self.detector.get_recovery_completion_status()
+        self.assertTrue(status["confirmed"])
+        self.assertTrue(status["vlac_complete"])
+        self.assertTrue(status["sam2_complete"])
+
+        self.detector._update_recovery_completion(15.0)
+        self.assertTrue(self.detector.get_recovery_completion_status()["confirmed"])
+
     def test_placement_cli_parameters_parse(self):
         import draccus
         from lerobot.scripts.lerobot_human_inloop_record import HumanInloopRecordConfig

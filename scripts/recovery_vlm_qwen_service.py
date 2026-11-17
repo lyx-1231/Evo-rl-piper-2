@@ -137,18 +137,34 @@ def _build_content(request: dict[str, Any]) -> list[dict[str, Any]]:
     image = _decode_image(request["frames"][0]["image"])
     image.thumbnail((640, 640), Image.Resampling.LANCZOS)
     trigger = "none"
+    context_lines = []
     for event in request.get("trigger_events", []):
         source = str(event.get("source", "")).lower()
         kind = str(event.get("kind", "")).lower()
+        reason = str(event.get("reason", "")).strip()
+        previous_language = event.get("previous_recovery_language_id")
+        if previous_language:
+            prefix = f"{source}/{kind}: {reason}" if reason else f"{source}/{kind}"
+            context_lines.append(
+                f"{prefix}; 当前恢复 language={previous_language}，必须选择其他 language。"
+            )
         if source in {"sam2", "placement"} and kind == "placement_misaligned":
             trigger = "sam2_placement_misaligned"
             break
         if source == "sam2" and kind == "placement_tracking_lost":
             trigger = "sam2_tracking_lost"
-        elif source == "vlac" and kind in {"value_stalled", "negative_progress", "stall"}:
+        elif source == "vlac" and kind in {
+            "value_stalled",
+            "negative_progress",
+            "stall",
+            "stalled",
+            "regressed",
+            "stage1_timeout",
+            "stage2_timeout",
+        }:
             trigger = "vlac_stalled"
     return [
-        {"type": "text", "text": build_prompt(request["task"], trigger, "")},
+        {"type": "text", "text": build_prompt(request["task"], trigger, "\n".join(context_lines))},
         {"type": "image", "image": image},
     ]
 

@@ -195,6 +195,11 @@ class RecordingLoopTest(unittest.TestCase):
             "--dataset.repo_id=local/test", "--dataset.single_task=test",
             "--recovery_policy.path=/path/that/is/not/loaded/when/disabled",
             "--recovery_language_auto_select=false",
+            "--recovery_attempt_timeout_s=25",
+            "--recovery_progress_grace_s=4",
+            "--recovery_completion_confirm_s=2.5",
+            "--recovery_timeout_completion_wait_s=6",
+            "--recovery_max_replans=1",
             "--vlac.enable=true", "--vlac.sample_interval_s=0.5", "--vlac.consecutive_negative=3",
             "--vlac.decision_mode=window", "--vlac.window_s=6", "--vlac.window_negative_count=3",
             "--vlac.window_score_threshold=-12",
@@ -211,6 +216,11 @@ class RecordingLoopTest(unittest.TestCase):
         self.assertTrue(cfg.vlac.enable)
         self.assertFalse(cfg.recovery_execution_enabled)
         self.assertFalse(cfg.recovery_language_auto_select)
+        self.assertEqual(cfg.recovery_attempt_timeout_s, 25)
+        self.assertEqual(cfg.recovery_progress_grace_s, 4)
+        self.assertEqual(cfg.recovery_completion_confirm_s, 2.5)
+        self.assertEqual(cfg.recovery_timeout_completion_wait_s, 6)
+        self.assertEqual(cfg.recovery_max_replans, 1)
         self.assertIsNone(cfg.recovery_policy)
         self.assertEqual(cfg.vlac.sample_interval_s, 0.5)
         self.assertEqual(cfg.vlac.consecutive_negative, 3)
@@ -389,6 +399,9 @@ class RecordingLoopTest(unittest.TestCase):
             [],
             [],
             [],
+            [],
+            [],
+            [],
         ]
         action_calls = []
         recovery_tasks = []
@@ -456,6 +469,550 @@ class RecordingLoopTest(unittest.TestCase):
         )
         self.assertNotIn("Align the gripper above the kettle", recovery_tasks[-1])
         self.assertEqual(sync_executor.send_hold_action.call_count, 1)
+
+    def test_completion_holds_until_p_when_auto_select_disabled(self):
+        from lerobot.scripts import recording_loop as loop
+
+        events = {
+            "exit_early": False,
+            "toggle_intervention": False,
+            "request_recovery": False,
+            "return_to_original": False,
+            "recovery_language_choice": None,
+        }
+        robot, detector = Mock(), Mock()
+        robot.action_features = {"joint.pos": float}
+        robot.get_observation.return_value = {
+            "head": np.zeros((8, 10, 3), dtype=np.uint8),
+            "joint.pos": 0.3,
+        }
+        dataset = Mock(fps=30, features={"action": {"names": ["joint.pos"]}})
+        policy, recovery_policy = Mock(), Mock()
+        policy.config.device = recovery_policy.config.device = "cpu"
+        teleop = Mock()
+        teleop.action_features = {"joint.pos": float}
+        teleop.get_action.return_value = {"joint.pos": 0.4}
+        monitor = Mock()
+        monitor.config.provider = "deepseek"
+        monitor.config.request_timeout_s = 30.0
+        monitor.request_analysis.return_value = 41
+        monitor.poll_result.return_value = {
+            "ok": True,
+            "failure_reason_id": "KETTLE_GRASP_FAILED",
+            "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+            "provider": "deepseek",
+            "evidence": "The gripper missed the kettle.",
+        }
+        detector.drain_intervention_events.side_effect = [
+            [{"source": "vlac", "kind": "negative_progress", "reason": "stalled"}],
+            [{"source": "vlac", "kind": "stalled", "reason": "VLAC recovery progress stalled"}],
+            [],
+            [],
+            [],
+            [],
+            [],
+        ]
+        detector.get_recovery_completion_status.side_effect = [
+            {"confirmed": False},
+            {"confirmed": False},
+            {"confirmed": False},
+            {"confirmed": True, "confirm_s": 2.0},
+            {"confirmed": False},
+            {"confirmed": False},
+            {"confirmed": False},
+        ]
+        action_calls = []
+        sleep_count = 0
+
+        def predict(*, policy, **kwargs):
+            action_calls.append(policy)
+            return {"joint.pos": 1.0}
+
+        def schedule_keys(*args, **kwargs):
+            nonlocal sleep_count
+            sleep_count += 1
+            if sleep_count == 1:
+                events["recovery_language_choice"] = {
+                    "choice": 1,
+                    "failure_reason_id": "KETTLE_GRASP_FAILED",
+                    "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+                    "recovery_language": (
+                        "Align the gripper above the kettle, grasp the kettle, "
+                        "and place it at the center of the green plate."
+                    ),
+                    "provider": "human",
+                }
+            elif sleep_count == 2:
+                events["request_recovery"] = True
+            elif sleep_count == 4:
+                events["return_to_original"] = True
+            elif sleep_count == 6:
+                events["exit_early"] = True
+
+        sync_executor = Mock()
+        with patch.object(loop, "build_dataset_frame", return_value={}), \
+             patch.object(loop, "_predict_policy_action_with_acp_inference", side_effect=predict), \
+             patch.object(loop, "make_robot_action", side_effect=lambda action, features: action), \
+             patch.object(loop, "precise_sleep", side_effect=schedule_keys):
+            loop.record_loop(
+                robot=robot,
+                events=events,
+                fps=30,
+                dataset=dataset,
+                policy=policy,
+                preprocessor=Mock(),
+                postprocessor=Mock(),
+                recovery_execution_enabled=True,
+                recovery_language_auto_select=False,
+                recovery_policy=recovery_policy,
+                recovery_preprocessor=Mock(),
+                recovery_postprocessor=Mock(),
+                control_time_s=5,
+                teleop=teleop,
+                policy_sync_executor=sync_executor,
+                teleop_action_processor=lambda x: x[0],
+                robot_action_processor=lambda x: x[0],
+                robot_observation_processor=lambda x: x,
+                vlac_detector=detector,
+                recovery_vlm_monitor=monitor,
+                single_task="place the kettle",
+            )
+
+        self.assertEqual(action_calls, [policy, policy, recovery_policy, policy])
+        self.assertEqual(monitor.request_analysis.call_count, 1)
+        self.assertEqual(monitor.poll_result.call_count, 1)
+        self.assertGreaterEqual(sync_executor.send_hold_action.call_count, 2)
+
+    def test_completion_returns_to_original_automatically_when_enabled(self):
+        from lerobot.scripts import recording_loop as loop
+
+        events = {
+            "exit_early": False,
+            "toggle_intervention": False,
+            "request_recovery": True,
+            "return_to_original": False,
+            "recovery_language_choice": None,
+        }
+        robot, detector = Mock(), Mock()
+        robot.action_features = {"joint.pos": float}
+        robot.get_observation.return_value = {
+            "head": np.zeros((8, 10, 3), dtype=np.uint8),
+            "joint.pos": 0.3,
+        }
+        dataset = Mock(fps=30, features={"action": {"names": ["joint.pos"]}})
+        policy, recovery_policy = Mock(), Mock()
+        policy.config.device = recovery_policy.config.device = "cpu"
+        teleop = Mock()
+        teleop.action_features = {"joint.pos": float}
+        teleop.get_action.return_value = {"joint.pos": 0.4}
+        monitor = Mock()
+        monitor.config.provider = "qwen"
+        monitor.config.request_timeout_s = 30.0
+        monitor.request_analysis.return_value = 61
+        monitor.poll_result.return_value = {
+            "ok": True,
+            "failure_reason_id": "KETTLE_GRASP_FAILED",
+            "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+            "provider": "qwen",
+            "evidence": "kettle remains beside the plate",
+        }
+        detector.drain_intervention_events.return_value = []
+        detector.get_recovery_completion_status.side_effect = [
+            {"confirmed": False},
+            {"confirmed": True, "confirm_s": 2.0},
+            {"confirmed": False},
+            {"confirmed": False},
+        ]
+        action_calls = []
+        sleep_count = 0
+
+        def predict(*, policy, **kwargs):
+            action_calls.append(policy)
+            return {"joint.pos": 1.0}
+
+        def stop_after_original_resume(*args, **kwargs):
+            nonlocal sleep_count
+            sleep_count += 1
+            if sleep_count == 3:
+                events["exit_early"] = True
+
+        sync_executor = Mock()
+        with patch.object(loop, "build_dataset_frame", return_value={}), \
+             patch.object(loop, "_predict_policy_action_with_acp_inference", side_effect=predict), \
+             patch.object(loop, "make_robot_action", side_effect=lambda action, features: action), \
+             patch.object(loop, "precise_sleep", side_effect=stop_after_original_resume):
+            loop.record_loop(
+                robot=robot,
+                events=events,
+                fps=30,
+                dataset=dataset,
+                policy=policy,
+                preprocessor=Mock(),
+                postprocessor=Mock(),
+                recovery_execution_enabled=True,
+                recovery_language_auto_select=True,
+                recovery_policy=recovery_policy,
+                recovery_preprocessor=Mock(),
+                recovery_postprocessor=Mock(),
+                control_time_s=5,
+                teleop=teleop,
+                policy_sync_executor=sync_executor,
+                teleop_action_processor=lambda x: x[0],
+                robot_action_processor=lambda x: x[0],
+                robot_observation_processor=lambda x: x,
+                vlac_detector=detector,
+                recovery_vlm_monitor=monitor,
+                single_task="place the kettle",
+            )
+
+        self.assertEqual(action_calls, [recovery_policy, policy])
+        self.assertEqual(monitor.request_analysis.call_count, 1)
+        self.assertGreaterEqual(sync_executor.send_hold_action.call_count, 2)
+
+    def test_recovery_interventions_do_not_replan_before_attempt_timeout(self):
+        from lerobot.scripts import recording_loop as loop
+
+        events = {
+            "exit_early": False,
+            "toggle_intervention": False,
+            "request_recovery": True,
+            "return_to_original": False,
+            "recovery_language_choice": None,
+        }
+        robot, detector = Mock(), Mock()
+        robot.action_features = {"joint.pos": float}
+        robot.get_observation.return_value = {
+            "head": np.zeros((8, 10, 3), dtype=np.uint8),
+            "joint.pos": 0.3,
+        }
+        dataset = Mock(fps=30, features={"action": {"names": ["joint.pos"]}})
+        policy, recovery_policy = Mock(), Mock()
+        policy.config.device = recovery_policy.config.device = "cpu"
+        teleop = Mock()
+        teleop.action_features = {"joint.pos": float}
+        teleop.get_action.return_value = {"joint.pos": 0.4}
+        monitor = Mock()
+        monitor.config.provider = "deepseek"
+        monitor.config.request_timeout_s = 30.0
+        monitor.request_analysis.return_value = 81
+        monitor.poll_result.return_value = {
+            "ok": True,
+            "failure_reason_id": "KETTLE_GRASP_FAILED",
+            "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+            "provider": "deepseek",
+            "evidence": "kettle remains beside the plate",
+        }
+        detector.drain_intervention_events.side_effect = [
+            [],
+            [{"source": "vlac", "kind": "stalled", "reason": "temporary recovery stall"}],
+            [{"source": "sam2", "kind": "placement_misaligned", "reason": "still off-center"}],
+            [],
+        ]
+        detector.get_recovery_completion_status.return_value = {"confirmed": False}
+        action_calls = []
+        sleep_count = 0
+
+        def predict(*, policy, **kwargs):
+            action_calls.append(policy)
+            return {"joint.pos": 1.0}
+
+        def stop_after_three_recovery_actions(*args, **kwargs):
+            nonlocal sleep_count
+            sleep_count += 1
+            if sleep_count == 3:
+                events["exit_early"] = True
+
+        with patch.object(loop, "build_dataset_frame", return_value={}), \
+             patch.object(loop, "_predict_policy_action_with_acp_inference", side_effect=predict), \
+             patch.object(loop, "make_robot_action", side_effect=lambda action, features: action), \
+             patch.object(loop, "precise_sleep", side_effect=stop_after_three_recovery_actions):
+            loop.record_loop(
+                robot=robot,
+                events=events,
+                fps=30,
+                dataset=dataset,
+                policy=policy,
+                preprocessor=Mock(),
+                postprocessor=Mock(),
+                recovery_execution_enabled=True,
+                recovery_language_auto_select=True,
+                recovery_attempt_timeout_s=100.0,
+                recovery_timeout_completion_wait_s=5.0,
+                recovery_policy=recovery_policy,
+                recovery_preprocessor=Mock(),
+                recovery_postprocessor=Mock(),
+                control_time_s=5,
+                teleop=teleop,
+                policy_sync_executor=Mock(),
+                teleop_action_processor=lambda x: x[0],
+                robot_action_processor=lambda x: x[0],
+                robot_observation_processor=lambda x: x,
+                vlac_detector=detector,
+                recovery_vlm_monitor=monitor,
+                single_task="place the kettle",
+            )
+
+        self.assertEqual(action_calls, [recovery_policy] * 3)
+        self.assertEqual(monitor.request_analysis.call_count, 1)
+        self.assertEqual(monitor.poll_result.call_count, 1)
+
+    def test_second_plan_timeout_requires_human_after_one_replan(self):
+        from lerobot.scripts import recording_loop as loop
+
+        events = {
+            "exit_early": False,
+            "toggle_intervention": False,
+            "request_recovery": False,
+            "return_to_original": False,
+            "recovery_language_choice": None,
+        }
+        robot, detector = Mock(), Mock()
+        robot.action_features = {"joint.pos": float}
+        robot.get_observation.return_value = {
+            "head": np.zeros((8, 10, 3), dtype=np.uint8),
+            "joint.pos": 0.3,
+        }
+        dataset = Mock(fps=30, features={"action": {"names": ["joint.pos"]}})
+        policy, recovery_policy = Mock(), Mock()
+        policy.config.device = recovery_policy.config.device = "cpu"
+        teleop = Mock()
+        teleop.action_features = {"joint.pos": float}
+        teleop.get_action.return_value = {"joint.pos": 0.4}
+        monitor = Mock()
+        monitor.config.provider = "qwen"
+        monitor.config.request_timeout_s = 30.0
+        monitor.request_analysis.side_effect = [51, 52]
+        monitor.poll_result.side_effect = [
+            {
+                "ok": True,
+                "failure_reason_id": "KETTLE_GRASP_FAILED",
+                "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+                "provider": "qwen",
+                "evidence": "kettle remains beside the plate",
+            },
+            {
+                "ok": True,
+                "failure_reason_id": "KETTLE_PLACEMENT_MISALIGNED",
+                "recovery_language_id": "REGRASP_KETTLE_AND_CENTER_ON_PLATE",
+                "provider": "qwen",
+                "evidence": "kettle is still off-center",
+            },
+        ]
+        detector.drain_intervention_events.side_effect = [
+            [{"source": "vlac", "kind": "negative_progress", "reason": "stalled"}],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+        ]
+        detector.get_recovery_completion_status.side_effect = [
+            {"confirmed": False},
+            {"confirmed": False},
+            {"confirmed": False},
+            {"confirmed": False},
+            {"confirmed": False},
+            {"confirmed": False},
+            {"confirmed": True, "confirm_s": 2.0},
+            {"confirmed": False},
+        ]
+        action_calls = []
+        recovery_tasks = []
+        sleep_count = 0
+
+        def predict(*, policy, task, **kwargs):
+            action_calls.append(policy)
+            recovery_tasks.append(task)
+            return {"joint.pos": 1.0}
+
+        def stop_after_human_required(*args, **kwargs):
+            nonlocal sleep_count
+            sleep_count += 1
+            if sleep_count == 8:
+                events["exit_early"] = True
+
+        sync_executor = Mock()
+        with patch.object(loop, "build_dataset_frame", return_value={}), \
+             patch.object(loop, "_predict_policy_action_with_acp_inference", side_effect=predict), \
+             patch.object(loop, "make_robot_action", side_effect=lambda action, features: action), \
+             patch.object(loop, "precise_sleep", side_effect=stop_after_human_required), \
+             patch.object(loop.logging, "error") as log_error:
+            loop.record_loop(
+                robot=robot,
+                events=events,
+                fps=30,
+                dataset=dataset,
+                policy=policy,
+                preprocessor=Mock(),
+                postprocessor=Mock(),
+                recovery_execution_enabled=True,
+                recovery_language_auto_select=True,
+                recovery_attempt_timeout_s=1e-6,
+                recovery_progress_grace_s=1e-6,
+                recovery_timeout_completion_wait_s=1e-6,
+                recovery_max_replans=1,
+                recovery_policy=recovery_policy,
+                recovery_preprocessor=Mock(),
+                recovery_postprocessor=Mock(),
+                control_time_s=5,
+                teleop=teleop,
+                policy_sync_executor=sync_executor,
+                teleop_action_processor=lambda x: x[0],
+                robot_action_processor=lambda x: x[0],
+                robot_observation_processor=lambda x: x,
+                vlac_detector=detector,
+                recovery_vlm_monitor=monitor,
+                single_task="place the kettle",
+            )
+
+        self.assertEqual(action_calls, [recovery_policy] * 5 + [policy])
+        self.assertEqual(len(recovery_tasks), 6)
+        self.assertIn("Align the gripper above the kettle", recovery_tasks[0])
+        self.assertIn("Regrasp the kettle", recovery_tasks[2])
+        self.assertEqual(monitor.request_analysis.call_count, 2)
+        self.assertEqual(monitor.poll_result.call_count, 2)
+        self.assertTrue(
+            any("需要人工接管" in str(call.args[0]) for call in log_error.call_args_list)
+        )
+
+    def test_manual_mode_requires_selection_and_r_to_apply_replan(self):
+        from lerobot.scripts import recording_loop as loop
+
+        events = {
+            "exit_early": False,
+            "toggle_intervention": False,
+            "request_recovery": False,
+            "return_to_original": False,
+            "recovery_language_choice": None,
+        }
+        robot, detector = Mock(), Mock()
+        robot.action_features = {"joint.pos": float}
+        robot.get_observation.return_value = {
+            "head": np.zeros((8, 10, 3), dtype=np.uint8),
+            "joint.pos": 0.3,
+        }
+        dataset = Mock(fps=30, features={"action": {"names": ["joint.pos"]}})
+        policy, recovery_policy = Mock(), Mock()
+        policy.config.device = recovery_policy.config.device = "cpu"
+        teleop = Mock()
+        teleop.action_features = {"joint.pos": float}
+        teleop.get_action.return_value = {"joint.pos": 0.4}
+        monitor = Mock()
+        monitor.config.provider = "deepseek"
+        monitor.config.request_timeout_s = 30.0
+        monitor.request_analysis.side_effect = [71, 72]
+        monitor.poll_result.side_effect = [
+            {
+                "ok": True,
+                "failure_reason_id": "KETTLE_GRASP_FAILED",
+                "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+                "provider": "deepseek",
+                "evidence": "kettle remains beside the plate",
+            },
+            {
+                "ok": True,
+                "failure_reason_id": "KETTLE_PLACEMENT_MISALIGNED",
+                "recovery_language_id": "REGRASP_KETTLE_AND_CENTER_ON_PLATE",
+                "provider": "deepseek",
+                "evidence": "kettle is still off-center",
+            },
+        ]
+        detector.drain_intervention_events.side_effect = [
+            [{"source": "vlac", "kind": "negative_progress", "reason": "stalled"}],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+        ]
+        detector.get_recovery_completion_status.return_value = {"confirmed": False}
+        action_calls = []
+        recovery_tasks = []
+        sleep_count = 0
+
+        def predict(*, policy, task, **kwargs):
+            action_calls.append(policy)
+            recovery_tasks.append(task)
+            return {"joint.pos": 1.0}
+
+        def schedule_manual_steps(*args, **kwargs):
+            nonlocal sleep_count
+            sleep_count += 1
+            if sleep_count == 1:
+                events["recovery_language_choice"] = {
+                    "choice": 1,
+                    "failure_reason_id": "KETTLE_GRASP_FAILED",
+                    "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+                    "recovery_language": (
+                        "Align the gripper above the kettle, grasp the kettle, "
+                        "and place it at the center of the green plate."
+                    ),
+                    "provider": "human",
+                }
+            elif sleep_count == 2:
+                events["request_recovery"] = True
+            elif sleep_count == 6:
+                events["recovery_language_choice"] = {
+                    "choice": 3,
+                    "failure_reason_id": "KETTLE_PLACEMENT_MISALIGNED",
+                    "recovery_language_id": "REGRASP_KETTLE_AND_CENTER_ON_PLATE",
+                    "recovery_language": (
+                        "Regrasp the kettle and place it at the center of the green plate."
+                    ),
+                    "provider": "human",
+                }
+            elif sleep_count == 7:
+                events["request_recovery"] = True
+            elif sleep_count == 8:
+                events["exit_early"] = True
+
+        sync_executor = Mock()
+        with patch.object(loop, "build_dataset_frame", return_value={}), \
+             patch.object(loop, "_predict_policy_action_with_acp_inference", side_effect=predict), \
+             patch.object(loop, "make_robot_action", side_effect=lambda action, features: action), \
+             patch.object(loop, "precise_sleep", side_effect=schedule_manual_steps):
+            loop.record_loop(
+                robot=robot,
+                events=events,
+                fps=30,
+                dataset=dataset,
+                policy=policy,
+                preprocessor=Mock(),
+                postprocessor=Mock(),
+                recovery_execution_enabled=True,
+                recovery_language_auto_select=False,
+                recovery_attempt_timeout_s=1e-6,
+                recovery_progress_grace_s=100.0,
+                recovery_timeout_completion_wait_s=1e-6,
+                recovery_max_replans=1,
+                recovery_policy=recovery_policy,
+                recovery_preprocessor=Mock(),
+                recovery_postprocessor=Mock(),
+                control_time_s=5,
+                teleop=teleop,
+                policy_sync_executor=sync_executor,
+                teleop_action_processor=lambda x: x[0],
+                robot_action_processor=lambda x: x[0],
+                robot_observation_processor=lambda x: x,
+                vlac_detector=detector,
+                recovery_vlm_monitor=monitor,
+                single_task="place the kettle",
+            )
+
+        self.assertEqual(
+            action_calls,
+            [policy, policy, recovery_policy, recovery_policy, recovery_policy],
+        )
+        self.assertEqual(monitor.request_analysis.call_count, 2)
+        self.assertEqual(monitor.poll_result.call_count, 2)
+        self.assertIn("Align the gripper above the kettle", recovery_tasks[2])
+        self.assertIn("Regrasp the kettle", recovery_tasks[4])
 
     def test_recovery_policy_inference_error_holds_arms_instead_of_crashing(self):
         from lerobot.scripts import recording_loop as loop

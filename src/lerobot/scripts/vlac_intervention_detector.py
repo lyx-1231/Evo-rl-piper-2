@@ -295,9 +295,17 @@ class VLACInterventionDetector:
     update() is called from record_loop and never waits for inference or IPC.
     """
 
-    def __init__(self, config: VLACInterventionConfig, task: str):
+    def __init__(
+        self,
+        config: VLACInterventionConfig,
+        task: str,
+        recovery_completion_confirm_s: float = 2.0,
+    ):
         self.config = config
         self.task = config.task or task
+        if not math.isfinite(recovery_completion_confirm_s) or recovery_completion_confirm_s <= 0:
+            raise ValueError("recovery_completion_confirm_s must be positive and finite.")
+        self.recovery_completion_confirm_s = recovery_completion_confirm_s
         self._jobs: queue.Queue = queue.Queue(maxsize=1)
         self._results: queue.Queue = queue.Queue(maxsize=16)
         self._stop = threading.Event()
@@ -323,6 +331,9 @@ class VLACInterventionDetector:
         self._value_monitor = ValueMonitor(config)
         self._alert_times: dict[str, float] = {}
         self._intervention_events: deque[dict[str, Any]] = deque()
+        self._recovery_segment_active = False
+        self._completion_candidate_since: float | None = None
+        self._completion_confirmed = False
         self._value_state = None
         self._completion_stage = 1
         self._stage1_latched = not config.staged_completion_enabled
@@ -444,6 +455,8 @@ class VLACInterventionDetector:
         self._last_alert_t = float("-inf")
         self._alert_times.clear()
         self._intervention_events.clear()
+        self._completion_candidate_since = None
+        self._completion_confirmed = False
         try:
             self._jobs.get_nowait()
         except queue.Empty:
@@ -465,6 +478,7 @@ class VLACInterventionDetector:
         self._episode_id += 1
         self._first = None
         self._active = False
+        self._recovery_segment_active = False
         self._completion_stage = 1
         self._stage1_latched = not self.config.staged_completion_enabled
         self._stage1_events = {}
@@ -486,11 +500,51 @@ class VLACInterventionDetector:
     def end_episode(self) -> None:
         self._invalidate(preserve_placement_target=False)
         self._active = False
+        self._recovery_segment_active = False
 
     def drain_intervention_events(self) -> list[dict[str, Any]]:
         events = list(self._intervention_events)
         self._intervention_events.clear()
         return events
+
+    def begin_recovery_segment(self) -> None:
+        """Reset progress evidence while preserving the current placement target."""
+        self._invalidate(preserve_placement_target=True)
+        self._task_completed = False
+        self._recovery_segment_active = True
+
+    def end_recovery_segment(self) -> None:
+        """Clear recovery-only completion and progress evidence."""
+        self._invalidate(preserve_placement_target=False)
+        self._recovery_segment_active = False
+
+    def get_recovery_completion_status(self) -> dict[str, Any]:
+        """Return level-triggered completion state for the active recovery segment."""
+        vlac_complete = (
+            self._task_completed
+            if self.config.staged_completion_enabled
+            else (
+                self.config.decision_mode == "value"
+                and self._value_state == "likely_complete"
+            )
+        )
+        sam2_required = self._placement is not None
+        sam2_complete = (
+            not sam2_required
+            or (
+                self._placement is not None
+                and self._placement.monitor.state == "success"
+            )
+        )
+        return {
+            "active": self._recovery_segment_active,
+            "confirmed": self._completion_confirmed,
+            "vlac_complete": bool(vlac_complete),
+            "sam2_required": sam2_required,
+            "sam2_complete": bool(sam2_complete),
+            "placement_state": self._placement.monitor.state if self._placement is not None else None,
+            "confirm_s": self.recovery_completion_confirm_s,
+        }
 
     def update(self, observation: dict, *, policy_active: bool) -> None:
         if self._failure is not None:
@@ -539,6 +593,37 @@ class VLACInterventionDetector:
                 if state_changed or alert_due:
                     self._alert_times[alert_key] = now
                     self._queue_intervention("sam2", placement_kind, reason, now)
+        self._update_recovery_completion(now)
+
+    def _update_recovery_completion(self, now: float) -> None:
+        if not self._recovery_segment_active or self._completion_confirmed:
+            return
+        vlac_complete = (
+            self._task_completed
+            if self.config.staged_completion_enabled
+            else (
+                self.config.decision_mode == "value"
+                and self._value_state == "likely_complete"
+            )
+        )
+        sam2_required = self._placement is not None
+        sam2_complete = (
+            not sam2_required
+            or (
+                self._placement is not None
+                and self._placement.monitor.state == "success"
+            )
+        )
+        if not (vlac_complete and sam2_complete):
+            self._completion_candidate_since = None
+            return
+        if self._completion_candidate_since is None:
+            self._completion_candidate_since = now
+            return
+        if now - self._completion_candidate_since < self.recovery_completion_confirm_s:
+            return
+        self._completion_confirmed = True
+        self._intervention_events.clear()
 
     def submit(self, frame: np.ndarray, now: float) -> None:
         if self._previous is not None and now - self._previous_t < self.config.sample_interval_s:

@@ -63,6 +63,7 @@ lerobot-record \
 """
 
 import logging
+import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from pprint import pformat
@@ -222,6 +223,18 @@ class RecordConfig:
     # If disabled, keep the original policy running while VLM analyzes in the
     # background. The operator selects 1/2/3, then presses r to switch.
     recovery_language_auto_select: bool = True
+    # A recovery plan is considered unsuccessful after this duration.
+    recovery_attempt_timeout_s: float = 20.0
+    # Retained for CLI compatibility; intervention events never trigger an
+    # early replan before recovery_attempt_timeout_s.
+    recovery_progress_grace_s: float = 3.0
+    # VLAC and SAM2 must jointly report completion for this duration.
+    recovery_completion_confirm_s: float = 2.0
+    # After a recovery attempt times out, keep the current plan running for
+    # this additional period while waiting for completion confirmation.
+    recovery_timeout_completion_wait_s: float = 5.0
+    # Number of language changes allowed after the initial recovery plan.
+    recovery_max_replans: int = 1
     # Display all cameras on screen
     display_data: bool = False
     # Display data on a remote Rerun server
@@ -350,6 +363,21 @@ class RecordConfig:
             raise ValueError("`communication_retry_timeout_s` must be >= 0.")
         if self.communication_retry_interval_s <= 0:
             raise ValueError("`communication_retry_interval_s` must be > 0.")
+        for name in (
+            "recovery_attempt_timeout_s",
+            "recovery_progress_grace_s",
+            "recovery_completion_confirm_s",
+            "recovery_timeout_completion_wait_s",
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"`{name}` must be positive and finite.")
+        if (
+            not isinstance(self.recovery_max_replans, int)
+            or isinstance(self.recovery_max_replans, bool)
+            or self.recovery_max_replans < 0
+        ):
+            raise ValueError("`recovery_max_replans` must be a non-negative integer.")
         self.recovery_language_labeling.validate(self.recovery_vlm)
 
     @classmethod
@@ -573,7 +601,11 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
             color_mode = getattr(getattr(camera, "config", None), "color_mode", "rgb")
             if getattr(color_mode, "value", color_mode) != "rgb":
                 raise ValueError("VLAC requires the monitored camera to use color_mode=rgb.")
-            vlac_detector = VLACInterventionDetector(vlac_config, task=cfg.dataset.single_task)
+            vlac_detector = VLACInterventionDetector(
+                vlac_config,
+                task=cfg.dataset.single_task,
+                recovery_completion_confirm_s=cfg.recovery_completion_confirm_s,
+            )
             vlac_detector.recovery_execution_enabled = cfg.recovery_execution_enabled
             # Load and warm up VLAC before the robot/camera is connected.
             vlac_detector.start()
@@ -668,6 +700,10 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                         postprocessor=postprocessor,
                         recovery_execution_enabled=cfg.recovery_execution_enabled,
                         recovery_language_auto_select=cfg.recovery_language_auto_select,
+                        recovery_attempt_timeout_s=cfg.recovery_attempt_timeout_s,
+                        recovery_progress_grace_s=cfg.recovery_progress_grace_s,
+                        recovery_timeout_completion_wait_s=cfg.recovery_timeout_completion_wait_s,
+                        recovery_max_replans=cfg.recovery_max_replans,
                         recovery_policy=recovery_policy,
                         recovery_preprocessor=recovery_preprocessor,
                         recovery_postprocessor=recovery_postprocessor,
