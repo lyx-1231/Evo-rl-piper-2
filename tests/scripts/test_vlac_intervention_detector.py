@@ -200,6 +200,7 @@ class RecordingLoopTest(unittest.TestCase):
             "--recovery_completion_confirm_s=2.5",
             "--recovery_timeout_completion_wait_s=6",
             "--recovery_max_replans=1",
+            "--post_return_recovery_cooldown_s=12",
             "--vlac.enable=true", "--vlac.sample_interval_s=0.5", "--vlac.consecutive_negative=3",
             "--vlac.decision_mode=window", "--vlac.window_s=6", "--vlac.window_negative_count=3",
             "--vlac.window_score_threshold=-12",
@@ -221,6 +222,7 @@ class RecordingLoopTest(unittest.TestCase):
         self.assertEqual(cfg.recovery_completion_confirm_s, 2.5)
         self.assertEqual(cfg.recovery_timeout_completion_wait_s, 6)
         self.assertEqual(cfg.recovery_max_replans, 1)
+        self.assertEqual(cfg.post_return_recovery_cooldown_s, 12)
         self.assertIsNone(cfg.recovery_policy)
         self.assertEqual(cfg.vlac.sample_interval_s, 0.5)
         self.assertEqual(cfg.vlac.consecutive_negative, 3)
@@ -495,7 +497,7 @@ class RecordingLoopTest(unittest.TestCase):
         monitor = Mock()
         monitor.config.provider = "deepseek"
         monitor.config.request_timeout_s = 30.0
-        monitor.request_analysis.return_value = 41
+        monitor.request_analysis.side_effect = [41, 42]
         monitor.poll_result.return_value = {
             "ok": True,
             "failure_reason_id": "KETTLE_GRASP_FAILED",
@@ -511,12 +513,17 @@ class RecordingLoopTest(unittest.TestCase):
             [],
             [],
             [],
+            [],
+            [],
+            [],
         ]
         detector.get_recovery_completion_status.side_effect = [
             {"confirmed": False},
             {"confirmed": False},
             {"confirmed": False},
             {"confirmed": True, "confirm_s": 2.0},
+            {"confirmed": False},
+            {"confirmed": False},
             {"confirmed": False},
             {"confirmed": False},
             {"confirmed": False},
@@ -547,6 +554,21 @@ class RecordingLoopTest(unittest.TestCase):
             elif sleep_count == 4:
                 events["return_to_original"] = True
             elif sleep_count == 6:
+                events["request_recovery"] = True
+            elif sleep_count == 7:
+                events["recovery_language_choice"] = {
+                    "choice": 1,
+                    "failure_reason_id": "KETTLE_GRASP_FAILED",
+                    "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+                    "recovery_language": (
+                        "Align the gripper above the kettle, grasp the kettle, "
+                        "and place it at the center of the green plate."
+                    ),
+                    "provider": "human",
+                }
+            elif sleep_count == 8:
+                events["request_recovery"] = True
+            elif sleep_count == 9:
                 events["exit_early"] = True
 
         sync_executor = Mock()
@@ -578,10 +600,13 @@ class RecordingLoopTest(unittest.TestCase):
                 single_task="place the kettle",
             )
 
-        self.assertEqual(action_calls, [policy, policy, recovery_policy, policy])
-        self.assertEqual(monitor.request_analysis.call_count, 1)
-        self.assertEqual(monitor.poll_result.call_count, 1)
-        self.assertGreaterEqual(sync_executor.send_hold_action.call_count, 2)
+        self.assertEqual(
+            action_calls,
+            [policy, policy, recovery_policy, policy, policy, policy, recovery_policy],
+        )
+        self.assertEqual(monitor.request_analysis.call_count, 2)
+        self.assertEqual(monitor.poll_result.call_count, 2)
+        self.assertGreaterEqual(sync_executor.send_hold_action.call_count, 3)
 
     def test_completion_returns_to_original_automatically_when_enabled(self):
         from lerobot.scripts import recording_loop as loop
@@ -616,7 +641,17 @@ class RecordingLoopTest(unittest.TestCase):
             "provider": "qwen",
             "evidence": "kettle remains beside the plate",
         }
-        detector.drain_intervention_events.return_value = []
+        detector.drain_intervention_events.side_effect = [
+            [],
+            [],
+            [{
+                "source": "sam2",
+                "kind": "placement_tracking_lost",
+                "persistent": True,
+                "reason": "localization lost after verified completion",
+            }],
+            [],
+        ]
         detector.get_recovery_completion_status.side_effect = [
             {"confirmed": False},
             {"confirmed": True, "confirm_s": 2.0},
@@ -633,6 +668,8 @@ class RecordingLoopTest(unittest.TestCase):
         def stop_after_original_resume(*args, **kwargs):
             nonlocal sleep_count
             sleep_count += 1
+            if sleep_count == 2:
+                events["request_recovery"] = True
             if sleep_count == 3:
                 events["exit_early"] = True
 
@@ -665,9 +702,13 @@ class RecordingLoopTest(unittest.TestCase):
                 single_task="place the kettle",
             )
 
-        self.assertEqual(action_calls, [recovery_policy, policy])
-        self.assertEqual(monitor.request_analysis.call_count, 1)
+        self.assertEqual(action_calls, [recovery_policy, recovery_policy])
+        self.assertEqual(monitor.request_analysis.call_count, 2)
         self.assertGreaterEqual(sync_executor.send_hold_action.call_count, 2)
+        detector.end_recovery_segment.assert_called_once_with(
+            preserve_placement_state=True,
+            preserve_completion=True,
+        )
 
     def test_recovery_interventions_do_not_replan_before_attempt_timeout(self):
         from lerobot.scripts import recording_loop as loop
@@ -756,6 +797,93 @@ class RecordingLoopTest(unittest.TestCase):
         self.assertEqual(monitor.request_analysis.call_count, 1)
         self.assertEqual(monitor.poll_result.call_count, 1)
 
+    def test_post_return_cooldown_suppresses_automatic_recovery(self):
+        from lerobot.scripts import recording_loop as loop
+
+        events = {
+            "exit_early": False,
+            "toggle_intervention": False,
+            "request_recovery": True,
+            "return_to_original": False,
+            "recovery_language_choice": None,
+        }
+        robot, detector = Mock(), Mock()
+        robot.action_features = {"joint.pos": float}
+        robot.get_observation.return_value = {
+            "head": np.zeros((8, 10, 3), dtype=np.uint8),
+            "joint.pos": 0.3,
+        }
+        dataset = Mock(fps=30, features={"action": {"names": ["joint.pos"]}})
+        policy, recovery_policy = Mock(), Mock()
+        policy.config.device = recovery_policy.config.device = "cpu"
+        teleop = Mock()
+        teleop.action_features = {"joint.pos": float}
+        teleop.get_action.return_value = {"joint.pos": 0.4}
+        monitor = Mock()
+        monitor.config.provider = "deepseek"
+        monitor.config.request_timeout_s = 30.0
+        monitor.request_analysis.return_value = 111
+        monitor.poll_result.return_value = {
+            "ok": True,
+            "failure_reason_id": "KETTLE_GRASP_FAILED",
+            "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+            "provider": "deepseek",
+            "evidence": "kettle remains beside the plate",
+        }
+        detector.drain_intervention_events.side_effect = [
+            [],
+            [],
+            [{"source": "sam2", "kind": "placement_misaligned", "reason": "off-center"}],
+            [],
+        ]
+        detector.get_recovery_completion_status.return_value = {"confirmed": False}
+        action_calls = []
+        sleep_count = 0
+
+        def predict(*, policy, **kwargs):
+            action_calls.append(policy)
+            return {"joint.pos": 1.0}
+
+        def schedule_p_and_event(*args, **kwargs):
+            nonlocal sleep_count
+            sleep_count += 1
+            if sleep_count == 1:
+                events["return_to_original"] = True
+            elif sleep_count == 3:
+                events["exit_early"] = True
+
+        with patch.object(loop, "build_dataset_frame", return_value={}), \
+             patch.object(loop, "_predict_policy_action_with_acp_inference", side_effect=predict), \
+             patch.object(loop, "make_robot_action", side_effect=lambda action, features: action), \
+             patch.object(loop, "precise_sleep", side_effect=schedule_p_and_event):
+            loop.record_loop(
+                robot=robot,
+                events=events,
+                fps=30,
+                dataset=dataset,
+                policy=policy,
+                preprocessor=Mock(),
+                postprocessor=Mock(),
+                recovery_execution_enabled=True,
+                recovery_language_auto_select=True,
+                post_return_recovery_cooldown_s=100.0,
+                recovery_policy=recovery_policy,
+                recovery_preprocessor=Mock(),
+                recovery_postprocessor=Mock(),
+                control_time_s=5,
+                teleop=teleop,
+                policy_sync_executor=Mock(),
+                teleop_action_processor=lambda x: x[0],
+                robot_action_processor=lambda x: x[0],
+                robot_observation_processor=lambda x: x,
+                vlac_detector=detector,
+                recovery_vlm_monitor=monitor,
+                single_task="place the kettle",
+            )
+
+        self.assertEqual(action_calls, [recovery_policy, policy])
+        self.assertEqual(monitor.request_analysis.call_count, 1)
+
     def test_second_plan_timeout_requires_human_after_one_replan(self):
         from lerobot.scripts import recording_loop as loop
 
@@ -792,10 +920,10 @@ class RecordingLoopTest(unittest.TestCase):
             },
             {
                 "ok": True,
-                "failure_reason_id": "KETTLE_PLACEMENT_MISALIGNED",
-                "recovery_language_id": "REGRASP_KETTLE_AND_CENTER_ON_PLATE",
+                "failure_reason_id": "KETTLE_GRASP_FAILED",
+                "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
                 "provider": "qwen",
-                "evidence": "kettle is still off-center",
+                "evidence": "retry the same grasp recovery language",
             },
         ]
         detector.drain_intervention_events.side_effect = [
@@ -872,7 +1000,7 @@ class RecordingLoopTest(unittest.TestCase):
         self.assertEqual(action_calls, [recovery_policy] * 5 + [policy])
         self.assertEqual(len(recovery_tasks), 6)
         self.assertIn("Align the gripper above the kettle", recovery_tasks[0])
-        self.assertIn("Regrasp the kettle", recovery_tasks[2])
+        self.assertIn("Align the gripper above the kettle", recovery_tasks[2])
         self.assertEqual(monitor.request_analysis.call_count, 2)
         self.assertEqual(monitor.poll_result.call_count, 2)
         self.assertTrue(
@@ -1014,6 +1142,83 @@ class RecordingLoopTest(unittest.TestCase):
         self.assertIn("Align the gripper above the kettle", recovery_tasks[2])
         self.assertIn("Regrasp the kettle", recovery_tasks[4])
 
+    def test_invalid_initial_vlm_result_uses_original_task_fallback(self):
+        from lerobot.scripts import recording_loop as loop
+
+        events = {
+            "exit_early": False,
+            "toggle_intervention": False,
+            "request_recovery": True,
+            "return_to_original": False,
+            "recovery_language_choice": None,
+        }
+        robot, detector = Mock(), Mock()
+        robot.action_features = {"joint.pos": float}
+        robot.get_observation.return_value = {
+            "head": np.zeros((8, 10, 3), dtype=np.uint8),
+            "joint.pos": 0.3,
+        }
+        dataset = Mock(fps=30, features={"action": {"names": ["joint.pos"]}})
+        policy, recovery_policy = Mock(), Mock()
+        policy.config.device = recovery_policy.config.device = "cpu"
+        teleop = Mock()
+        teleop.action_features = {"joint.pos": float}
+        teleop.get_action.return_value = {"joint.pos": 0.4}
+        monitor = Mock()
+        monitor.config.provider = "deepseek"
+        monitor.config.request_timeout_s = 30.0
+        monitor.request_analysis.return_value = 91
+        monitor.poll_result.return_value = {
+            "ok": True,
+            "failure_detected": False,
+            "failure_reason_id": "UNCERTAIN_FAILURE",
+            "recovery_language_id": None,
+            "provider": "deepseek",
+            "evidence": "uncertain scene",
+        }
+        detector.drain_intervention_events.return_value = []
+        detector.get_recovery_completion_status.return_value = {"confirmed": False}
+        tasks = []
+
+        def predict(*, policy, task, **kwargs):
+            tasks.append(task)
+            return {"joint.pos": 1.0}
+
+        def stop_after_recovery(*args, **kwargs):
+            events["exit_early"] = True
+
+        with patch.object(loop, "build_dataset_frame", return_value={}), \
+             patch.object(loop, "_predict_policy_action_with_acp_inference", side_effect=predict), \
+             patch.object(loop, "make_robot_action", side_effect=lambda action, features: action), \
+             patch.object(loop, "precise_sleep", side_effect=stop_after_recovery):
+            loop.record_loop(
+                robot=robot,
+                events=events,
+                fps=30,
+                dataset=dataset,
+                policy=policy,
+                preprocessor=Mock(),
+                postprocessor=Mock(),
+                recovery_execution_enabled=True,
+                recovery_language_auto_select=True,
+                recovery_policy=recovery_policy,
+                recovery_preprocessor=Mock(),
+                recovery_postprocessor=Mock(),
+                control_time_s=5,
+                teleop=teleop,
+                policy_sync_executor=Mock(),
+                teleop_action_processor=lambda x: x[0],
+                robot_action_processor=lambda x: x[0],
+                robot_observation_processor=lambda x: x,
+                vlac_detector=detector,
+                recovery_vlm_monitor=monitor,
+                single_task="place the kettle",
+            )
+
+        self.assertEqual(tasks, ["place the kettle"])
+        self.assertEqual(monitor.request_analysis.call_count, 1)
+        self.assertEqual(monitor.poll_result.call_count, 1)
+
     def test_recovery_policy_inference_error_holds_arms_instead_of_crashing(self):
         from lerobot.scripts import recording_loop as loop
 
@@ -1078,6 +1283,87 @@ class RecordingLoopTest(unittest.TestCase):
         self.assertEqual(robot.get_observation.call_count, 2)
         self.assertGreaterEqual(sync_executor.send_hold_action.call_count, 1)
 
+    def test_r_retries_recovery_from_human_required(self):
+        from lerobot.scripts import recording_loop as loop
+
+        events = {
+            "exit_early": False,
+            "toggle_intervention": False,
+            "request_recovery": True,
+            "return_to_original": False,
+            "recovery_language_choice": None,
+        }
+        robot, detector = Mock(), Mock()
+        robot.action_features = {"joint.pos": float}
+        robot.get_observation.return_value = {
+            "head": np.zeros((8, 10, 3), dtype=np.uint8),
+            "joint.pos": 0.3,
+        }
+        dataset = Mock(fps=30, features={"action": {"names": ["joint.pos"]}})
+        policy, recovery_policy = Mock(), Mock()
+        policy.config.device = recovery_policy.config.device = "cpu"
+        teleop = Mock()
+        teleop.action_features = {"joint.pos": float}
+        teleop.get_action.return_value = {"joint.pos": 0.4}
+        monitor = Mock()
+        monitor.config.provider = "deepseek"
+        monitor.config.request_timeout_s = 30.0
+        monitor.request_analysis.side_effect = [101, 102]
+        monitor.poll_result.return_value = {
+            "ok": True,
+            "failure_reason_id": "KETTLE_GRASP_FAILED",
+            "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+            "provider": "deepseek",
+            "evidence": "kettle remains beside the plate",
+        }
+        detector.drain_intervention_events.return_value = []
+        detector.get_recovery_completion_status.return_value = {"confirmed": False}
+        predict = Mock(side_effect=[
+            RuntimeError("first recovery inference fails"),
+            {"joint.pos": 1.0},
+        ])
+        sleep_count = 0
+
+        def schedule_retry(*args, **kwargs):
+            nonlocal sleep_count
+            sleep_count += 1
+            if sleep_count == 1:
+                events["request_recovery"] = True
+            elif sleep_count == 2:
+                events["exit_early"] = True
+
+        with patch.object(loop, "build_dataset_frame", return_value={}), \
+             patch.object(loop, "_predict_policy_action_with_acp_inference", predict), \
+             patch.object(loop, "make_robot_action", side_effect=lambda action, features: action), \
+             patch.object(loop, "precise_sleep", side_effect=schedule_retry):
+            loop.record_loop(
+                robot=robot,
+                events=events,
+                fps=30,
+                dataset=dataset,
+                policy=policy,
+                preprocessor=Mock(),
+                postprocessor=Mock(),
+                recovery_execution_enabled=True,
+                recovery_language_auto_select=True,
+                recovery_policy=recovery_policy,
+                recovery_preprocessor=Mock(),
+                recovery_postprocessor=Mock(),
+                control_time_s=5,
+                teleop=teleop,
+                policy_sync_executor=Mock(),
+                teleop_action_processor=lambda x: x[0],
+                robot_action_processor=lambda x: x[0],
+                robot_observation_processor=lambda x: x,
+                vlac_detector=detector,
+                recovery_vlm_monitor=monitor,
+                single_task="place the kettle",
+            )
+
+        self.assertEqual(monitor.request_analysis.call_count, 2)
+        self.assertEqual(monitor.poll_result.call_count, 2)
+        self.assertEqual(predict.call_count, 2)
+
     def test_tracking_lost_only_warns_and_keeps_original_policy_running(self):
         from lerobot.scripts import recording_loop as loop
 
@@ -1101,8 +1387,8 @@ class RecordingLoopTest(unittest.TestCase):
             {
                 "source": "sam2",
                 "kind": "placement_tracking_lost",
-                "persistent": False,
-                "reason": "temporary localization loss",
+                "persistent": True,
+                "reason": "persistent localization loss",
             }
         ]
         action_calls = []

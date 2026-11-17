@@ -265,6 +265,23 @@ class PlacementVLACIntegrationTest(unittest.TestCase):
         self.detector._update_recovery_completion(15.0)
         self.assertTrue(self.detector.get_recovery_completion_status()["confirmed"])
 
+    def test_returning_to_original_preserves_completion_and_placement_state(self):
+        self.detector._recovery_segment_active = True
+        self.detector._completion_confirmed = True
+        self.detector._placement.monitor.state = "success"
+        self.detector._placement.reset.reset_mock()
+
+        self.detector.end_recovery_segment(
+            preserve_placement_state=True,
+            preserve_completion=True,
+        )
+
+        status = self.detector.get_recovery_completion_status()
+        self.assertFalse(status["active"])
+        self.assertTrue(status["confirmed"])
+        self.assertTrue(status["sam2_complete"])
+        self.detector._placement.reset.assert_not_called()
+
     def test_placement_cli_parameters_parse(self):
         import draccus
         from lerobot.scripts.lerobot_human_inloop_record import HumanInloopRecordConfig

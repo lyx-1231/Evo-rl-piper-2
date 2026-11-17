@@ -235,6 +235,9 @@ class RecordConfig:
     recovery_timeout_completion_wait_s: float = 5.0
     # Number of language changes allowed after the initial recovery plan.
     recovery_max_replans: int = 1
+    # Automatic recovery triggers are suppressed for this duration after p
+    # returns control to the original policy. Manual r remains available.
+    post_return_recovery_cooldown_s: float = 10.0
     # Display all cameras on screen
     display_data: bool = False
     # Display data on a remote Rerun server
@@ -378,6 +381,13 @@ class RecordConfig:
             or self.recovery_max_replans < 0
         ):
             raise ValueError("`recovery_max_replans` must be a non-negative integer.")
+        if (
+            not isinstance(self.post_return_recovery_cooldown_s, (int, float))
+            or isinstance(self.post_return_recovery_cooldown_s, bool)
+            or not math.isfinite(self.post_return_recovery_cooldown_s)
+            or self.post_return_recovery_cooldown_s < 0
+        ):
+            raise ValueError("`post_return_recovery_cooldown_s` must be non-negative and finite.")
         self.recovery_language_labeling.validate(self.recovery_vlm)
 
     @classmethod
@@ -704,6 +714,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                         recovery_progress_grace_s=cfg.recovery_progress_grace_s,
                         recovery_timeout_completion_wait_s=cfg.recovery_timeout_completion_wait_s,
                         recovery_max_replans=cfg.recovery_max_replans,
+                        post_return_recovery_cooldown_s=cfg.post_return_recovery_cooldown_s,
                         recovery_policy=recovery_policy,
                         recovery_preprocessor=recovery_preprocessor,
                         recovery_postprocessor=recovery_postprocessor,

@@ -146,7 +146,7 @@ def _build_content(request: dict[str, Any]) -> list[dict[str, Any]]:
         if previous_language:
             prefix = f"{source}/{kind}: {reason}" if reason else f"{source}/{kind}"
             context_lines.append(
-                f"{prefix}; 当前恢复 language={previous_language}，必须选择其他 language。"
+                f"{prefix}; 上一次恢复 language={previous_language}。"
             )
         if source in {"sam2", "placement"} and kind == "placement_misaligned":
             trigger = "sam2_placement_misaligned"

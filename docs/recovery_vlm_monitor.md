@@ -34,6 +34,7 @@ curl http://127.0.0.1:8765/health
 --recovery_completion_confirm_s=2 \
 --recovery_timeout_completion_wait_s=5 \
 --recovery_max_replans=1 \
+--post_return_recovery_cooldown_s=10 \
 --recovery_policy.path=/path/to/recovery_policy \
 --recovery_vlm.enable=true \
 --recovery_vlm.service_url=http://127.0.0.1:8765/predict \
@@ -52,7 +53,7 @@ CPU 推理耗时需要实测，示例的 600 秒是 HTTP 等待上限，不是�
 
 `--recovery_execution_enabled` 默认为 `false`：此时恢复模型不会加载或接管动作，录制沿用原有策略控制逻辑。设为 `true` 后，每个 episode 仍从原始策略开始；可操作的 VLAC/SAM2 事件或 `r` 会先暂停策略并保持两臂姿态，等待所选 provider 返回合法的固定恢复 language。
 
-`--recovery_language_auto_select` 默认为 `true`，保留现有行为：VLM 返回合法 language 后立即启动恢复策略。设为 `false` 时，VLAC/SAM2 或 `r` 只触发后台 VLM 分析，原始策略持续输出动作；终端显示 VLM 建议以及三个固定选项。操作员按 `1`、`2`、`3` 选择与 VLM 建议相同或不同的 language 时仍不会暂停机械臂，只有随后按 `r` 才会进入姿态保持并启动恢复策略。恢复期间按 `p` 会先保持当前姿态，再切回原始策略。短暂 SAM2 tracking lost 仅告警；只有超过定位超时的持续丢失才触发一次 VLM 复核，不能直接当作物体放置失败。
+`--recovery_language_auto_select` 默认为 `true`，保留现有行为：VLM 返回合法 language 后立即启动恢复策略。设为 `false` 时，VLAC/SAM2 或 `r` 只触发后台 VLM 分析，原始策略持续输出动作；终端显示 VLM 建议以及三个固定选项。操作员按 `1`、`2`、`3` 选择与 VLM 建议相同或不同的 language 时仍不会暂停机械臂，只有随后按 `r` 才会进入姿态保持并启动恢复策略。恢复期间按 `p` 会先保持当前姿态，再切回原始策略。SAM2 `placement_tracking_lost` 始终只作为终端告警，不会触发 VLM、暂停或恢复策略。
 
 `recovery_progress_grace_s` 仅为旧参数兼容保留。恢复策略执行期间不再根据该参数或中途干预事件提前重新规划。
 
@@ -63,12 +64,19 @@ CPU 推理耗时需要实测，示例的 600 秒是 HTTP 等待上限，不是�
 - `recovery_language_auto_select=true`：检测完成后先保持当前姿态，再自动切回原始策略。
 - `recovery_language_auto_select=false`：检测完成后停止恢复策略并保持姿态，终端提示任务已完成；必须按 `p` 才切回原始策略。
 - 两种情况都不会自动写入 episode 的 success/fail 标记，也不会自动结束 episode；`s/f` 和 episode 是否结束仍由人工控制。
+- 完成确认后在当前 episode 内永久锁存。返回原始策略时保留完成标志和 SAM2 放置目标。VLAC/SAM2 继续运行并在终端输出，但自动检测事件不会触发 VLM 或恢复策略。手动 `r` 仍可显式重新请求恢复：自动模式直接请求 VLM，人工模式仍按 `1/2/3` 选择后再按 `r` 启动。
 
 每个恢复计划有独立计时。在 `recovery_attempt_timeout_s` 内，即使 VLAC/SAM2 再次报告 `stalled`、回退、放置偏移或跟踪丢失，也只累积证据并继续执行当前恢复策略；不会调用 VLM、暂停动作或切换 language。达到尝试时限后，当前恢复策略继续运行 `recovery_timeout_completion_wait_s`，用于等待 VLAC/SAM2 联合完成确认。只有完成等待期结束且仍未完成，才根据累积证据请求 VLM 重新规划。
 
-`recovery_max_replans=1` 表示初始方案后只允许切换一次。第二次方案完成完整尝试和完成等待后仍未成功时，终端提示需要人工接管，但当前恢复策略继续执行；按 `p` 返回原始策略或按 `i` 人工控制。
+`recovery_max_replans=1` 表示初始方案后额外允许执行一次恢复尝试，不要求 language 与上次不同。第二次方案完成完整尝试和完成等待后仍未成功时，终端提示需要人工接管，但当前恢复策略继续执行；按 `p` 返回原始策略或按 `i` 人工控制。
 
-自动模式下，VLM 返回合法且不同的 language 后自动重新启动恢复策略。人工模式下，VLM 结果只用于显示建议，需按 `1/2/3` 选择新 language，再按 `r` 应用。重新规划请求失败、超时，或 VLM 再次选择当前 language 时，终端提示人工接管，并继续执行当前恢复策略。
+自动模式下，VLM 返回合法 language 后自动重新启动恢复策略。人工模式下，VLM 结果只用于显示建议，需按 `1/2/3` 选择 language，再按 `r` 应用。
+
+VLM 是否重复选择当前 language 不再限制恢复策略启动。任何合法 language 都会作为一次新的恢复尝试执行，恢复次数只由 `recovery_max_replans` 控制。任何 Recovery VLM 结果非法、缺失或请求失败时，都直接使用原始任务文本作为 fallback task 启动恢复策略；fallback 同样计入恢复尝试次数。
+
+`human_required` 状态下允许按 `r` 重新请求 Recovery VLM；再次返回非法结果时同样使用 fallback task 启动恢复策略。
+
+`--post_return_recovery_cooldown_s` 默认为 `10.0`。按 `p` 回到原始策略后，在该时间内 VLAC/SAM2 自动检测事件只记录、不触发 VLM 或恢复策略；手动 `r` 不受冷却限制。
 
 ## 三类诊断规则
 

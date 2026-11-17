@@ -420,7 +420,7 @@ class RecoveryVLMMonitor:
             kind = str(event.get("kind", "unknown"))
             reason = str(event.get("reason", "")).strip()
             line = f"{source}/{kind}: {reason}" if reason else f"{source}/{kind}"
-            line += f"; 当前恢复 language={previous_language}，必须选择其他 language"
+            line += f"; 上一次恢复 language={previous_language}"
             lines.append(line)
         return "\n".join(lines)
 

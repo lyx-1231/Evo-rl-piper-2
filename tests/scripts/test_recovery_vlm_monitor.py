@@ -99,7 +99,7 @@ class RecoveryVLMTests(unittest.TestCase):
         self.assertEqual(self.monitor._detector_prompt_trigger(trigger), "vlac_stalled")
         context = self.monitor._detector_prompt_context(trigger)
         self.assertIn("GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE", context)
-        self.assertIn("必须选择其他 language", context)
+        self.assertNotIn("必须选择其他 language", context)
 
     def test_new_episode_does_not_reuse_old_frames(self):
         self.update(100)

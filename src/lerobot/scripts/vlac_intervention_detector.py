@@ -513,9 +513,21 @@ class VLACInterventionDetector:
         self._task_completed = False
         self._recovery_segment_active = True
 
-    def end_recovery_segment(self) -> None:
-        """Clear recovery-only completion and progress evidence."""
-        self._invalidate(preserve_placement_target=False)
+    def end_recovery_segment(
+        self,
+        *,
+        preserve_placement_state: bool = True,
+        preserve_completion: bool = False,
+    ) -> None:
+        """End recovery monitoring while optionally retaining successful state."""
+        if preserve_placement_state:
+            self._reset_evidence()
+            self._intervention_events.clear()
+        else:
+            self._invalidate(preserve_placement_target=False)
+        self._completion_candidate_since = None
+        if not preserve_completion:
+            self._completion_confirmed = False
         self._recovery_segment_active = False
 
     def get_recovery_completion_status(self) -> dict[str, Any]:
