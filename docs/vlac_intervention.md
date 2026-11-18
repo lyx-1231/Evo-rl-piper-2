@@ -191,6 +191,9 @@ conda run -n vlac python tools/vlac_online_worker.py \
 ```
 
 回放工具输出 value，便于检查视觉评分，不连接设备；时间告警逻辑在 Evo-RL 进程中运行。
+
+如需对 head 视频完整复现录制时的 VLAC 采样、停滞、疑似完成和可选 SAM2
+触发逻辑，使用[VLAC complete intervention video replay](vlac_intervention_replay.md)。
 此前版本真实模型检查中，成功参考末帧 value=99，而某段失败视频末帧也有 value=95，
 说明高 value 无法排除失败。本版复用 value 推理输入、解析和模型配置，移除了额外 goal 推理，
 但未重新进行真实机器人 rollout，也没有得到新判据的真实误报率或漏报率。

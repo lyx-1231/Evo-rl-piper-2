@@ -558,6 +558,27 @@ class VLACInterventionDetector:
             "confirm_s": self.recovery_completion_confirm_s,
         }
 
+    def get_runtime_status(self) -> dict[str, Any]:
+        """Return detector state for offline replay and diagnostics."""
+        return {
+            "value_state": self._value_state,
+            "task_completed": bool(self._task_completed),
+            "placement_state": (
+                self._placement.monitor.state if self._placement is not None else None
+            ),
+            "completion": self.get_recovery_completion_status(),
+            "failure": self._failure,
+        }
+
+    def poll_pending(self, now: float | None = None) -> None:
+        """Poll pending VLAC/SAM2 results without submitting a new video frame."""
+        timestamp = time.monotonic() if now is None else now
+        if self._failure is None:
+            self.poll_results(timestamp)
+        if self._placement is not None:
+            self._placement.poll_results(timestamp)
+        self._update_recovery_completion(timestamp)
+
     def update(self, observation: dict, *, policy_active: bool) -> None:
         if self._failure is not None:
             if not self._failure_reported:
