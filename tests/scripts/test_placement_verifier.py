@@ -197,7 +197,7 @@ class PlacementVLACIntegrationTest(unittest.TestCase):
             self.detector.update({"head": np.zeros((8, 10, 3), np.uint8)}, policy_active=True)
         self.detector._placement.update.assert_called_once()
 
-    def test_repeated_sam2_failure_alerts_are_forwarded_to_recovery_vlm(self):
+    def test_continuous_sam2_failure_emits_one_intervention(self):
         class FakePlacement:
             def __init__(self):
                 self.monitor = SimpleNamespace(state="verifying")
@@ -226,8 +226,36 @@ class PlacementVLACIntegrationTest(unittest.TestCase):
         self.detector._alert_times["sam2:placement_misaligned"] = 0
         self.detector.update({"head": frame}, policy_active=False)
         repeated = self.detector.drain_intervention_events()
-        self.assertEqual(len(repeated), 1)
-        self.assertEqual(repeated[0]["kind"], "placement_misaligned")
+        self.assertEqual(repeated, [])
+
+    def test_placement_failure_text_uses_configured_object_names(self):
+        config = VLACInterventionConfig(
+            enable=True,
+            placement=PlacementConfig(
+                enable=True,
+                source_query="orange cup",
+                target_query="green plate",
+            ),
+        )
+        detector = VLACInterventionDetector(config, "generic placement task")
+
+        class FakePlacement:
+            def __init__(self):
+                self.monitor = SimpleNamespace(state="verifying")
+
+            def update(self, frame, now):
+                self.monitor.state = "fail"
+
+        detector.begin_episode()
+        detector._placement = FakePlacement()
+        detector.update(
+            {"head": np.zeros((8, 10, 3), np.uint8)},
+            policy_active=False,
+        )
+        event = detector.drain_intervention_events()[0]
+        self.assertIn("orange cup", event["reason"])
+        self.assertIn("green plate", event["reason"])
+        self.assertNotIn("kettle", event["reason"])
 
     def test_sam2_tracking_loss_is_warning_only(self):
         with self.assertLogs("lerobot.scripts.vlac_intervention_detector", logging.WARNING) as logs:

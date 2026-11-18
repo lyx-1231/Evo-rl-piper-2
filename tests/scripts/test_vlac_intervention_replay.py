@@ -4,15 +4,18 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import draccus
 import numpy as np
 
 from scripts.vlac_intervention_replay import (
+    CompositePlacementVerifier,
     PrecomputedContainmentVerifier,
     SAM2ReplayConfig,
     VLACInterventionReplayConfig,
+    _collapse_repeated_sam2_modes,
     _find_videos,
     _iter_head_frames,
 )
@@ -47,7 +50,19 @@ class VLACInterventionReplayTest(unittest.TestCase):
         self.assertEqual(cfg.vlac.placement.source_query, "fruit")
         self.assertEqual(cfg.vlac.placement.target_query, "basket")
         self.assertEqual(cfg.sam2.mode, "containment")
+        self.assertEqual(cfg.sam2.modes, ["containment"])
         self.assertEqual(cfg.sam2.containment_threshold, 0.65)
+
+    def test_repeated_sam2_modes_enable_composite(self):
+        args = _collapse_repeated_sam2_modes([
+            "--video=/tmp/in.mp4",
+            "--task=test",
+            "--sam2.mode=center_distance",
+            "--sam2.mode=containment",
+        ])
+        cfg = draccus.parse(VLACInterventionReplayConfig, args=args)
+        self.assertEqual(cfg.sam2.mode, "composite")
+        self.assertEqual(cfg.sam2.modes, ["center_distance", "containment"])
 
     def test_precomputed_containment_requires_stable_all_inside(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -91,6 +106,118 @@ class VLACInterventionReplayTest(unittest.TestCase):
             self.assertEqual(verifier.update(None, 10.1), "verifying")
             self.assertEqual(verifier.update(None, 11.1), "verifying")
             self.assertEqual(verifier.update(None, 12.1), "success")
+
+    def test_precomputed_containment_advances_before_trigger(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            records = root / "records.jsonl"
+            rows = [
+                {
+                    "time_s": 0.0,
+                    "basket_visible": True,
+                    "all_inside_raw": False,
+                    "objects": [{"valid": True, "inside": False}],
+                },
+                {
+                    "time_s": 1.0,
+                    "basket_visible": True,
+                    "all_inside_raw": True,
+                    "objects": [{"valid": True, "inside": True}],
+                },
+                {
+                    "time_s": 2.0,
+                    "basket_visible": True,
+                    "all_inside_raw": True,
+                    "objects": [{"valid": True, "inside": True}],
+                },
+            ]
+            records.write_text(
+                "\n".join(json.dumps(row) for row in rows) + "\n",
+                encoding="utf-8",
+            )
+            verifier = PrecomputedContainmentVerifier(
+                records,
+                SAM2ReplayConfig(
+                    mode="containment",
+                    confirm_s=1.0,
+                    confirm_samples=1,
+                    adjustment_grace_s=0.0,
+                ),
+                root / "summary.json",
+            )
+            self.assertEqual(verifier.update(None, 0.0), "preparing")
+            verifier.trigger(1.0)
+            self.assertEqual(verifier.update(None, 1.1), "verifying")
+            self.assertEqual(verifier.update(None, 2.1), "success")
+
+    def test_composite_requires_both_placement_checks_to_succeed(self):
+        class Child:
+            def __init__(self, states):
+                self.states = iter(states)
+                self.monitor = SimpleNamespace(state="preparing")
+                self.log_path = "child.log"
+
+            def reset(self, generation, preserve_target=False):
+                self.monitor.state = "preparing"
+
+            def trigger(self, now):
+                self.monitor.state = "verifying"
+
+            def poll_results(self, now):
+                return None
+
+            def update(self, frame, now):
+                self.monitor.state = next(self.states)
+                return self.monitor.state
+
+            def close(self):
+                return None
+
+        center = Child(["success", "success", "fail"])
+        containment = Child(["verifying", "success", "success"])
+        composite = CompositePlacementVerifier(
+            center_distance=center,
+            containment=containment,
+        )
+        composite.trigger(0.0)
+        self.assertEqual(composite.update(None, 1.0), "verifying")
+        self.assertEqual(composite.update(None, 2.0), "success")
+        self.assertEqual(composite.update(None, 3.0), "fail")
+
+    def test_composite_refreshes_state_after_poll(self):
+        class Child:
+            def __init__(self, state):
+                self.monitor = SimpleNamespace(state=state)
+                self.poll_state = state
+                self.log_path = "child.log"
+
+            def reset(self, generation, preserve_target=False):
+                self.monitor.state = "preparing"
+
+            def trigger(self, now):
+                return None
+
+            def poll_results(self, now):
+                self.monitor.state = self.poll_state
+
+            def update(self, frame, now):
+                return self.monitor.state
+
+            def close(self):
+                return None
+
+        center = Child("success")
+        containment = Child("success")
+        composite = CompositePlacementVerifier(
+            center_distance=center,
+            containment=containment,
+        )
+        composite.poll_results(0.0)
+        self.assertEqual(composite.monitor.state, "success")
+
+        containment.poll_state = "fail"
+        composite.poll_results(1.0)
+        self.assertEqual(composite.monitor.state, "fail")
 
     def test_containment_csv_fields_cover_object_record(self):
         object_record = {

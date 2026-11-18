@@ -356,6 +356,7 @@ class VLACInterventionDetector:
         self._stage_status = ["pending", "pending"]
         self._skip_stage_probe_count = 0
         self._skip_stage_probe_started_at = None
+        self._placement_failure_alerted = False
 
         self._placement = PlacementVerifier(config.placement, config.vlac_root) if config.placement.enable else None
 
@@ -457,6 +458,7 @@ class VLACInterventionDetector:
         self._intervention_events.clear()
         self._completion_candidate_since = None
         self._completion_confirmed = False
+        self._placement_failure_alerted = False
         try:
             self._jobs.get_nowait()
         except queue.Empty:
@@ -560,6 +562,11 @@ class VLACInterventionDetector:
 
     def get_runtime_status(self) -> dict[str, Any]:
         """Return detector state for offline replay and diagnostics."""
+        placement_details = None
+        if self._placement is not None:
+            get_details = getattr(self._placement, "get_status", None)
+            if callable(get_details):
+                placement_details = get_details()
         return {
             "value_state": self._value_state,
             "task_completed": bool(self._task_completed),
@@ -567,6 +574,7 @@ class VLACInterventionDetector:
                 self._placement.monitor.state if self._placement is not None else None
             ),
             "completion": self.get_recovery_completion_status(),
+            "placement_details": placement_details,
             "failure": self._failure,
         }
 
@@ -604,17 +612,24 @@ class VLACInterventionDetector:
             placement_state_before = self._placement.monitor.state
             self._placement.update(frame, now)
             placement_state_after = self._placement.monitor.state
+            if placement_state_after == "success":
+                self._placement_failure_alerted = False
             if placement_state_after in {"fail", "tracking_lost"}:
                 placement_kind = (
                     "placement_misaligned"
                     if placement_state_after == "fail"
                     else "placement_tracking_lost"
                 )
-                reason = (
-                    "kettle is not centered on the green plate."
-                    if placement_state_after == "fail"
-                    else "lost localization while verifying the kettle placement on the green plate."
-                )
+                get_reason = getattr(self._placement, "get_failure_reason", None)
+                reason = get_reason(placement_kind) if callable(get_reason) else ""
+                if not reason:
+                    source = self.config.placement.source_query.strip().rstrip(".")
+                    target = self.config.placement.target_query.strip().rstrip(".")
+                    reason = (
+                        f"{source} is not correctly placed on {target}."
+                        if placement_state_after == "fail"
+                        else f"lost localization for {source} or {target}."
+                    )
                 # PlacementVerifier logs an alert on its own cooldown. Mirror that
                 # alert here instead of relying only on a state transition: a
                 # repeated SAM2 warning must also trigger a fresh frozen head frame
@@ -623,9 +638,16 @@ class VLACInterventionDetector:
                 state_changed = placement_state_before != placement_state_after
                 cooldown = self.config.placement.alert_cooldown_s
                 alert_due = now - self._alert_times.get(alert_key, float("-inf")) >= cooldown
-                if state_changed or alert_due:
+                should_alert = (
+                    not self._placement_failure_alerted
+                    if placement_kind == "placement_misaligned"
+                    else state_changed or alert_due
+                )
+                if should_alert:
                     self._alert_times[alert_key] = now
                     self._queue_intervention("sam2", placement_kind, reason, now)
+                    if placement_kind == "placement_misaligned":
+                        self._placement_failure_alerted = True
         self._update_recovery_completion(now)
 
     def _update_recovery_completion(self, now: float) -> None:

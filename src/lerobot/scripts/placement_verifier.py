@@ -193,6 +193,13 @@ class PlacementVerifier:
         self._last_submission = float("-inf")
         self._last_alert = float("-inf")
 
+    def get_failure_reason(self, kind: str | None = None) -> str:
+        source = self.config.source_query.strip().rstrip(".")
+        target = self.config.target_query.strip().rstrip(".")
+        if str(kind).lower() == "placement_tracking_lost":
+            return f"lost localization for {source} or {target}."
+        return f"{source} is not centered on {target}."
+
     def start(self):
         if not self.worker_path.is_file() or not self.root.is_dir() or not self.python.is_file():
             raise ValueError("Check vlac.placement Python, grounded_sam_root and worker_path")

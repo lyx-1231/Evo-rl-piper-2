@@ -4,6 +4,7 @@
 import json
 import logging
 import subprocess
+import sys
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -26,7 +27,8 @@ LOGGER = logging.getLogger("vlac-intervention-replay")
 
 @dataclass
 class SAM2ReplayConfig:
-    mode: str = "center_distance"
+    mode: str | None = None
+    modes: list[str] = field(default_factory=list)
     python_executable: str = "/home/zhiyu/miniconda3/envs/grounded_sam2/bin/python"
     grounded_sam_root: str = "/home/zhiyu/project/Grounded-SAM-2"
     object_prompt: str = "apple. orange. tangerine. onion."
@@ -58,11 +60,23 @@ class SAM2ReplayConfig:
             "containment": "containment",
             "all_objects_inside": "containment",
         }
-        if self.mode not in aliases:
-            raise ValueError(
-                "sam2.mode must be center_distance or containment/all_objects_inside."
-            )
-        self.mode = aliases[self.mode]
+        requested = []
+        if self.mode is not None:
+            requested.append(self.mode)
+        requested.extend(self.modes)
+        if not requested:
+            requested = ["center_distance"]
+        normalized = []
+        for mode in requested:
+            if mode not in aliases:
+                raise ValueError(
+                    "sam2.mode must be center_distance or containment/all_objects_inside."
+                )
+            mode = aliases[mode]
+            if mode not in normalized:
+                normalized.append(mode)
+        self.modes = normalized
+        self.mode = "composite" if len(normalized) > 1 else normalized[0]
         for name in (
             "box_threshold",
             "text_threshold",
@@ -179,9 +193,19 @@ def _status_key(status: dict[str, Any]) -> tuple[Any, ...]:
         status.get("value_state"),
         status.get("task_completed"),
         status.get("placement_state"),
+        json.dumps(status.get("placement_details"), sort_keys=True),
         completion.get("confirmed"),
         status.get("failure"),
     )
+
+
+def _collapse_repeated_sam2_modes(args: list[str]) -> list[str]:
+    modes = [arg.split("=", 1)[1] for arg in args if arg.startswith("--sam2.mode=")]
+    if len(modes) <= 1:
+        return args
+    remaining = [arg for arg in args if not arg.startswith("--sam2.mode=")]
+    remaining.append(f"--sam2.modes={json.dumps(modes)}")
+    return remaining
 
 
 class PrecomputedContainmentVerifier:
@@ -223,10 +247,11 @@ class PrecomputedContainmentVerifier:
         return None
 
     def update(self, frame, now):
+        record = self.records[min(self.index, len(self.records) - 1)]
         if not self.triggered:
+            self.index += 1
             self.monitor.state = "preparing"
             return self.monitor.state
-        record = self.records[min(self.index, len(self.records) - 1)]
         self.index += 1
         video_time = float(record["time_s"])
         objects = record.get("objects", [])
@@ -292,6 +317,93 @@ class PrecomputedContainmentVerifier:
 
     def close(self):
         return None
+
+    def get_failure_reason(self, kind: str | None = None) -> str:
+        source = self.config.object_prompt.rstrip(".").replace(".", "/")
+        target = self.config.target_prompt.rstrip(".")
+        if str(kind).lower() == "placement_tracking_lost":
+            return f"lost localization for {source} or {target}."
+        return f"not all required {source} instances are inside {target}."
+
+
+class CompositePlacementVerifier:
+    """Expose two offline placement verifiers through one detector interface."""
+
+    def __init__(
+        self,
+        *,
+        center_distance: Any,
+        containment: Any,
+    ):
+        self.center_distance = center_distance
+        self.containment = containment
+        self.monitor = SimpleNamespace(state="preparing")
+        self.log_path = (
+            f"center_distance={getattr(center_distance, 'log_path', None)}; "
+            f"containment={getattr(containment, 'log_path', None)}"
+        )
+
+    def reset(self, generation, preserve_target=False):
+        self.center_distance.reset(generation, preserve_target=preserve_target)
+        self.containment.reset(generation, preserve_target=preserve_target)
+        self.monitor.state = "preparing"
+
+    def trigger(self, now):
+        self.center_distance.trigger(now)
+        self.containment.trigger(now)
+        self.monitor.state = "verifying"
+
+    def poll_results(self, now):
+        self.center_distance.poll_results(now)
+        self.containment.poll_results(now)
+        self._refresh_state()
+
+    def update(self, frame, now):
+        self.center_distance.update(frame, now)
+        self.containment.update(frame, now)
+        return self._refresh_state()
+
+    def _refresh_state(self):
+        states = [
+            self.center_distance.monitor.state,
+            self.containment.monitor.state,
+        ]
+        if "fail" in states:
+            state = "fail"
+        elif all(item == "success" for item in states):
+            state = "success"
+        elif "tracking_lost" in states:
+            state = "tracking_lost"
+        elif "reacquiring" in states:
+            state = "reacquiring"
+        elif all(item == "preparing" for item in states):
+            state = "preparing"
+        else:
+            state = "verifying"
+        if self.monitor.state == "fail" and state != "success":
+            state = "fail"
+        self.monitor.state = state
+        return state
+
+    def get_status(self):
+        return {
+            "center_distance": self.center_distance.monitor.state,
+            "containment": self.containment.monitor.state,
+        }
+
+    def close(self):
+        self.center_distance.close()
+        self.containment.close()
+
+    def get_failure_reason(self, kind: str | None = None) -> str:
+        reasons = []
+        for child in (self.containment, self.center_distance):
+            state = child.monitor.state
+            if state in {"fail", "tracking_lost"}:
+                get_reason = getattr(child, "get_failure_reason", None)
+                if callable(get_reason):
+                    reasons.append(get_reason(kind))
+        return " ".join(reason for reason in reasons if reason)
 
 
 def _run_containment_worker(
@@ -424,13 +536,17 @@ def vlac_intervention_replay(cfg: VLACInterventionReplayConfig) -> None:
     run_dir.mkdir(parents=True, exist_ok=False)
     _configure_logging(run_dir, cfg.log_level)
     cfg.vlac.enable = True
-    if cfg.sam2.mode == "containment":
+    use_center_distance = "center_distance" in cfg.sam2.modes
+    use_containment = "containment" in cfg.sam2.modes
+    if use_center_distance:
+        cfg.vlac.placement.enable = True
+    else:
         cfg.vlac.placement.enable = False
     with (run_dir / "run_config.json").open("w", encoding="utf-8") as stream:
         json.dump(asdict(cfg), stream, ensure_ascii=False, indent=2, default=str)
 
     containment_outputs: dict[Path, tuple[Path, Path]] = {}
-    if cfg.sam2.mode == "containment":
+    if use_containment:
         for index, video_path in enumerate(video_paths):
             containment_dir = run_dir / f"sam2_containment_{index:03d}"
             containment_outputs[video_path] = _run_containment_worker(
@@ -445,6 +561,7 @@ def vlac_intervention_replay(cfg: VLACInterventionReplayConfig) -> None:
         recovery_completion_confirm_s=cfg.recovery_completion_confirm_s,
     )
     detector.start()
+    center_distance_verifier = detector._placement if use_center_distance else None
     summaries: list[dict[str, Any]] = []
     try:
         with (
@@ -453,13 +570,23 @@ def vlac_intervention_replay(cfg: VLACInterventionReplayConfig) -> None:
         ):
             for video_path in video_paths:
                 containment_summary_path = None
-                if cfg.sam2.mode == "containment":
+                containment_verifier = None
+                if use_containment:
                     records_path, containment_summary_path = containment_outputs[video_path]
-                    detector._placement = PrecomputedContainmentVerifier(
+                    containment_verifier = PrecomputedContainmentVerifier(
                         records_path,
                         cfg.sam2,
                         containment_summary_path,
                     )
+                if use_center_distance and use_containment:
+                    detector._placement = CompositePlacementVerifier(
+                        center_distance=center_distance_verifier,
+                        containment=containment_verifier,
+                    )
+                elif use_containment:
+                    detector._placement = containment_verifier
+                else:
+                    detector._placement = center_distance_verifier
                 detector.begin_episode()
                 # The offline rollout is treated as one monitored segment so the
                 # same level-triggered VLAC+SAM2 completion state can be queried.
@@ -570,6 +697,7 @@ def vlac_intervention_replay(cfg: VLACInterventionReplayConfig) -> None:
 
 
 def main() -> None:
+    sys.argv[1:] = _collapse_repeated_sam2_modes(sys.argv[1:])
     vlac_intervention_replay()
 
 

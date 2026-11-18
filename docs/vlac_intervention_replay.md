@@ -14,6 +14,7 @@ Select the offline SAM2 correctness predicate with:
 ```text
 --sam2.mode=center_distance
 --sam2.mode=containment
+--sam2.mode=center_distance --sam2.mode=containment
 ```
 
 - `center_distance`: preserves the existing single-object behavior used for
@@ -28,6 +29,22 @@ Containment mode uses the whole basket mask as the target region. The initial
 object detections are written to `initial_detections.json` for manual audit.
 The combined online-decision behavior remains in `VLACInterventionDetector`;
 only the offline placement verifier is replaced before replay.
+- Repeated `--sam2.mode` values create a composite verifier. Both child
+  verifiers must reach `success`; any explicit child `fail` makes the composite
+  fail. A confirmed composite failure remains latched until both children
+  recover to success, preventing transient child-state changes from repeatedly
+  re-emitting interventions. Missing/tracking-lost masks remain uncertain.
+
+In composite mode, center-distance uses the existing
+`--vlac.placement.source_query`, `--vlac.placement.target_query`, and
+`--vlac.placement.center_distance_threshold_px` configuration. Containment uses
+the `--sam2.*` multi-object settings.
+
+`events.jsonl` and terminal intervention messages use the configured object
+names. For example, a center-distance failure reports `orange cup` and
+`green plate`, while containment reports the configured object prompt and
+target prompt. Continuous `placement_misaligned` state emits one intervention
+until the placement recovers or the episode/segment is reset.
 
 Before containment is evaluated, the basket mask is converted to a solid
 interior region: external contours are extracted, small disconnected contours
@@ -91,6 +108,28 @@ PYTHONPATH=src "$HOME/miniconda3/envs/evo-rl/bin/python" \
   --vlac.reference_video="$HOME/project/Evo-RL/datas/pick_ref/pick_long_task_ref.mp4" \
   --vlac.task="Pick up all of the fruits and put them in the basket." \
   --vlac.decision_mode=value
+```
+
+Composite example for "apple in basket + cup on plate":
+
+```bash
+PYTHONPATH=src "$HOME/miniconda3/envs/evo-rl/bin/python" \
+  scripts/vlac_intervention_replay.py \
+  --video /path/to/two_object_episode.mp4 \
+  --task "Put the apple in the basket and place the cup on the plate." \
+  --sam2.mode=containment \
+  --sam2.mode=center_distance \
+  --sam2.object_prompt="apple." \
+  --sam2.target_prompt="basket." \
+  --vlac.placement.enable=true \
+  --vlac.placement.source_query="cup" \
+  --vlac.placement.target_query="plate" \
+  --vlac.placement.center_distance_threshold_px=12 \
+  --vlac.enable=true \
+  --vlac.python_executable="$HOME/miniconda3/envs/vlac/bin/python" \
+  --vlac.vlac_root="$HOME/project/VLAC" \
+  --vlac.reference_video=/path/to/success_reference.mp4 \
+  --vlac.task="Put the apple in the basket and place the cup on the plate."
 ```
 
 SAM2 placement checking can be enabled with the same parameters used during
