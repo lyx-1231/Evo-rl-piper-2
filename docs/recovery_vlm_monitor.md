@@ -78,6 +78,30 @@ VLM 是否重复选择当前 language 不再限制恢复策略启动。任何合
 
 `--post_return_recovery_cooldown_s` 默认为 `10.0`。按 `p` 回到原始策略后，在该时间内 VLAC/SAM2 自动检测事件只记录、不触发 VLM 或恢复策略；手动 `r` 不受冷却限制。
 
+## Expectation 局部完成切换（可选）
+
+默认 `--recovery_expectation_switch=false`，保持上面的 VLAC/SAM2 整任务完成判定。设为 `true` 后：
+
+- Intervention VLM 仍负责失败原因和恢复 language，同时输出固定 `expectation`：
+  - `GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE` → `KETTLE_ON_PLATE`
+  - `UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE` → `KETTLE_UPRIGHT`
+  - `REGRASP_KETTLE_AND_CENTER_ON_PLATE` → `KETTLE_PLACED_AND_CENTERED`
+  - 无合法 language / fallback → `KETTLE_PLACED_AND_CENTERED`
+- Completion VLM 使用独立 prompt，只比较恢复策略启动时和当前的 head 图像，并明确回答当前场景是否满足该局部 expectation。
+- Completion VLM 在初始恢复和一次或多次 re-plan 后，统一使用 `--recovery_expectation_check_interval_s`，默认 10 秒。
+- `KETTLE_PLACED_AND_CENTERED` 同时要求 Completion VLM 满足和 SAM2 放置成功；其余 expectation 以 Completion VLM 为准。
+- VLAC/SAM2 联合完成始终具有最高优先级，满足后不等待 Completion VLM，直接切回。
+- 重规划次数耗尽且 expectation 仍未满足时，提示人工干预并回到原始策略。
+
+Recovery 录制参数增加：
+
+```bash
+--recovery_expectation_switch=true \
+--recovery_expectation_check_interval_s=10
+```
+
+Completion VLM 与 Intervention VLM 使用不同的 `prompt_mode` 和 JSON schema，避免将失败诊断 prompt 混用于恢复完成判断。
+
 ## 三类诊断规则
 
 提示词要求沿整个时间序列追踪水壶的位置、桌面支撑、姿态，以及水壶与夹爪、绿色盘子的关系，尤其检查水壶是否随着夹爪一起抬升。

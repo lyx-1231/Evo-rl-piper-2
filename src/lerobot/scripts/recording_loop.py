@@ -46,6 +46,7 @@ from lerobot.scripts.recording_hil import (
     _capture_policy_runtime_state,
     _predict_policy_action_with_acp_inference,
 )
+from lerobot.scripts.recovery_vlm_monitor import recovery_expectation
 from lerobot.teleoperators import Teleoperator, koch_leader, omx_leader, so_leader
 from lerobot.teleoperators.keyboard.teleop_keyboard import KeyboardTeleop
 from lerobot.utils.constants import ACTION, OBS_STR
@@ -113,6 +114,8 @@ def record_loop(
     recovery_progress_grace_s: float = 3.0,
     recovery_timeout_completion_wait_s: float = 5.0,
     recovery_max_replans: int = 1,
+    recovery_expectation_switch: bool = False,
+    recovery_expectation_check_interval_s: float = 10.0,
     post_return_recovery_cooldown_s: float = 10.0,
     recovery_policy: PreTrainedPolicy | None = None,
     recovery_preprocessor: PolicyProcessorPipeline[dict[str, Any], dict[str, Any]] | None = None,
@@ -142,6 +145,7 @@ def record_loop(
         ("recovery_attempt_timeout_s", recovery_attempt_timeout_s),
         ("recovery_progress_grace_s", recovery_progress_grace_s),
         ("recovery_timeout_completion_wait_s", recovery_timeout_completion_wait_s),
+        ("recovery_expectation_check_interval_s", recovery_expectation_check_interval_s),
     ):
         if not np.isfinite(value) or value <= 0:
             raise ValueError(f"{name} must be positive and finite.")
@@ -233,6 +237,10 @@ def record_loop(
     manual_replan_choice: dict[str, Any] | None = None
     recovery_completion_latched = False
     episode_completion_confirmed = False
+    expectation_request_id: int | None = None
+    expectation_request_started_t: float | None = None
+    expectation_next_check_t: float | None = None
+    recovery_expectation_id: str | None = None
     recovery_auto_suppressed_until = 0.0
     recovery_cooldown_warning_logged = False
     control_mode = "original_running"
@@ -377,6 +385,7 @@ def record_loop(
             logging.error("VLM 请求不可用；fallback 使用原始任务执行恢复策略。")
             start_recovery_policy(
                 None,
+                observation=observation,
                 evidence="Recovery VLM request unavailable.",
                 selection_source="Recovery fallback",
                 recovery_task_override=single_task,
@@ -391,6 +400,8 @@ def record_loop(
         nonlocal recovery_completion_latched
         nonlocal recovery_completion_wait_started_t, recovery_evidence, recovery_human_notice_logged
         nonlocal recovery_retry_from_human_required
+        nonlocal expectation_request_id, expectation_request_started_t, expectation_next_check_t
+        nonlocal recovery_expectation_id
         nonlocal recovery_auto_suppressed_until, recovery_cooldown_warning_logged
         nonlocal cond_policy_runtime_state, uncond_policy_runtime_state
         try:
@@ -418,7 +429,15 @@ def record_loop(
         replan_request_started_t = None
         pending_replan_label = None
         manual_replan_choice = None
+        expectation_request_id = None
+        expectation_request_started_t = None
+        expectation_next_check_t = None
+        recovery_expectation_id = None
         recovery_completion_latched = episode_completion_confirmed
+        if recovery_expectation_switch and recovery_vlm_monitor is not None:
+            clear_completion_tracking = getattr(recovery_vlm_monitor, "clear_completion_tracking", None)
+            if callable(clear_completion_tracking):
+                clear_completion_tracking()
         if manual:
             recovery_auto_suppressed_until = time.monotonic() + post_return_recovery_cooldown_s
             recovery_cooldown_warning_logged = False
@@ -456,20 +475,34 @@ def record_loop(
                 prefix,
             )
             return
-        logging.info(
-            "%s Recovery language selected: choice=%s, failure_reason_id=%s, "
-            "recovery_language_id=%s, provider=%s, recovery_language=%s",
-            prefix,
-            recovery_label_choice(label),
-            label.get("failure_reason_id"),
-            label.get("recovery_language_id"),
-            label.get("provider", "unknown"),
-            label.get("recovery_language"),
-        )
+        if recovery_expectation_switch:
+            logging.info(
+                "%s Recovery language selected: choice=%s, failure_reason_id=%s, "
+                "recovery_language_id=%s, expectation=%s, provider=%s, recovery_language=%s",
+                prefix,
+                recovery_label_choice(label),
+                label.get("failure_reason_id"),
+                label.get("recovery_language_id"),
+                label.get("expectation"),
+                label.get("provider", "unknown"),
+                label.get("recovery_language"),
+            )
+        else:
+            logging.info(
+                "%s Recovery language selected: choice=%s, failure_reason_id=%s, "
+                "recovery_language_id=%s, provider=%s, recovery_language=%s",
+                prefix,
+                recovery_label_choice(label),
+                label.get("failure_reason_id"),
+                label.get("recovery_language_id"),
+                label.get("provider", "unknown"),
+                label.get("recovery_language"),
+            )
 
     def start_recovery_policy(
         label: dict[str, Any] | None,
         *,
+        observation: RobotObservation,
         evidence: str = "",
         selection_source: str = "VLM",
         is_replan: bool = False,
@@ -482,7 +515,25 @@ def record_loop(
         nonlocal recovery_completion_latched
         nonlocal recovery_completion_wait_started_t, recovery_evidence, recovery_human_notice_logged
         nonlocal recovery_retry_from_human_required
+        nonlocal expectation_request_id, expectation_request_started_t, expectation_next_check_t
+        nonlocal recovery_expectation_id
+        expectation_definition = None
+        if (
+            recovery_expectation_switch
+            and label is not None
+            and label.get("recovery_language_id") in RECOVERY_LANGUAGES
+        ):
+            definition = recovery_expectation(label["recovery_language_id"])
+            label = {**label, "expectation": definition["expectation"]}
+            expectation_definition = definition
+        elif recovery_expectation_switch:
+            expectation_definition = recovery_expectation(None)
         selected_recovery_label = label
+        recovery_expectation_id = (
+            str(expectation_definition["expectation"])
+            if expectation_definition is not None
+            else None
+        )
         recovery_task = (
             build_recovery_task(single_task or "", label["recovery_language_id"])
             if label is not None
@@ -521,7 +572,36 @@ def record_loop(
         recovery_replan_count = recovery_replan_count + 1 if is_replan else 0
         recovery_completion_latched = False
         recovery_retry_from_human_required = False
+        expectation_request_id = None
+        expectation_request_started_t = None
+        expectation_next_check_t = None
         control_mode = "recovery_running"
+        if recovery_expectation_switch and recovery_vlm_monitor is not None:
+            if expectation_definition is None:
+                raise RuntimeError("Missing expectation definition for enabled expectation switching.")
+            begin_tracking = getattr(recovery_vlm_monitor, "begin_completion_tracking", None)
+            if callable(begin_tracking):
+                try:
+                    tracking_started = begin_tracking(
+                        observation,
+                        label["recovery_language_id"] if label is not None else None,
+                    )
+                except Exception:
+                    tracking_started = False
+                    logging.exception("Could not capture the Completion VLM baseline.")
+                if tracking_started:
+                    expectation_next_check_t = (
+                        time.monotonic() + recovery_expectation_check_interval_s
+                    )
+                else:
+                    logging.error(
+                        "Completion VLM tracking is unavailable; expectation switching will not "
+                        "hand control back until VLAC/SAM2 completion or timeout."
+                    )
+            else:
+                logging.error(
+                    "Recovery VLM monitor does not support completion expectation tracking."
+                )
         if selected_recovery_label is not None:
             log_recovery_label(selected_recovery_label, prefix=f"{selection_source} result received.")
         else:
@@ -615,6 +695,7 @@ def record_loop(
             )
             start_recovery_policy(
                 None,
+                observation=observation,
                 evidence="Recovery replanning VLM request unavailable.",
                 selection_source="Recovery fallback",
                 is_replan=True,
@@ -660,6 +741,7 @@ def record_loop(
         control_mode = "recovery_analyzing"
         start_recovery_policy(
             label,
+            observation=observation,
             evidence=evidence,
             selection_source="Human-selected recovery language",
         )
@@ -682,6 +764,7 @@ def record_loop(
         control_mode = "recovery_analyzing"
         start_recovery_policy(
             None,
+            observation=observation,
             evidence=evidence,
             selection_source="Recovery fallback",
             is_replan=is_replan,
@@ -719,6 +802,7 @@ def record_loop(
             recovery_request_started_t = None
             start_recovery_policy(
                 None,
+                observation=observation,
                 evidence="Recovery VLM unavailable; fallback to original task.",
                 selection_source="Recovery fallback",
                 recovery_task_override=single_task,
@@ -757,6 +841,8 @@ def record_loop(
             ),
             "vlm_provider": label.get("provider") if label else None,
         }
+        if recovery_expectation_switch:
+            payload["expectation"] = label.get("expectation") if label else None
         output_path = Path(recovery_language_labeling_output_path).expanduser()
         output_path.parent.mkdir(parents=True, exist_ok=True)
         with output_path.open("a", encoding="utf-8") as stream:
@@ -1096,13 +1182,114 @@ def record_loop(
                 pending_replan_label = None
                 manual_replan_choice = None
                 events["recovery_language_choice"] = None
-                if recovery_language_auto_select:
+                if recovery_expectation_switch or recovery_language_auto_select:
                     returned_to_original_this_loop = return_to_original()
                 else:
                     control_mode = "recovery_completed_hold"
                     logging.warning(
                         "恢复策略已停止并保持当前姿态。按 p 切换回原始策略。"
                     )
+
+            if (
+                recovery_expectation_switch
+                and recovery_vlm_monitor is not None
+                and control_mode == "recovery_running"
+                and not recovery_completion_latched
+            ):
+                now = time.monotonic()
+                if expectation_request_id is not None:
+                    result = recovery_vlm_monitor.poll_result(expectation_request_id)
+                    if result is not None:
+                        request_started_t = expectation_request_started_t
+                        expectation_request_id = None
+                        expectation_request_started_t = None
+                        selected_language_id = (
+                            selected_recovery_label.get("recovery_language_id")
+                            if selected_recovery_label is not None
+                            else None
+                        )
+                        expected_definition = recovery_expectation(selected_language_id)
+                        result_matches = (
+                            result.get("ok")
+                            and result.get("expectation") == expected_definition["expectation"]
+                        )
+                        if result_matches and result.get("satisfies_expectation") is True:
+                            sam2_ready = (
+                                not expected_definition["requires_sam2"]
+                                or (
+                                    completion_status.get("sam2_required", False)
+                                    and completion_status.get("sam2_complete", False)
+                                )
+                            )
+                            if sam2_ready:
+                                logging.warning(
+                                    "Completion VLM 已确认局部 expectation=%s；"
+                                    "恢复策略完成纠错，准备切回原始策略。evidence=%s",
+                                    expected_definition["expectation"],
+                                    str(result.get("evidence", "")).replace("\n", " "),
+                                )
+                                recovery_completion_latched = True
+                                capture_hold_pose(obs)
+                                send_held_pose(obs)
+                                hold_pose_this_loop = True
+                                returned_to_original_this_loop = return_to_original()
+                            else:
+                                logging.info(
+                                    "Completion VLM 满足 expectation=%s，但 SAM2 尚未确认水壶放准；"
+                                    "继续执行恢复策略。",
+                                    expected_definition["expectation"],
+                                )
+                        else:
+                            logging.info(
+                                "Completion VLM 尚未满足 expectation=%s：%s",
+                                expected_definition["expectation"],
+                                str(result.get("error") or result.get("evidence", "")).replace(
+                                    "\n", " "
+                                ),
+                            )
+                        expectation_next_check_t = (
+                            (request_started_t if request_started_t is not None else now)
+                            + recovery_expectation_check_interval_s
+                        )
+                if (
+                    expectation_request_id is None
+                    and expectation_next_check_t is not None
+                    and now >= expectation_next_check_t
+                ):
+                    request_completion = getattr(
+                        recovery_vlm_monitor, "request_completion", None
+                    )
+                    if callable(request_completion):
+                        selected_language_id = (
+                            selected_recovery_label.get("recovery_language_id")
+                            if selected_recovery_label is not None
+                            else None
+                        )
+                        try:
+                            expectation_request_id = request_completion(
+                                obs,
+                                selected_language_id,
+                                now=now,
+                                check_interval_s=recovery_expectation_check_interval_s,
+                                recovery_replan_count=recovery_replan_count,
+                            )
+                        except Exception:
+                            logging.exception("Completion VLM request failed; continuing recovery.")
+                            expectation_request_id = None
+                        if expectation_request_id is not None:
+                            expectation_request_started_t = now
+                            logging.info(
+                                "Completion VLM 开始检查 recovery_language=%s, expectation=%s, "
+                                "replan_count=%s, interval=%.1fs。",
+                                selected_language_id or "NO_VALID_RECOVERY_LANGUAGE",
+                                recovery_expectation_id,
+                                recovery_replan_count,
+                                recovery_expectation_check_interval_s,
+                            )
+                        else:
+                            expectation_next_check_t = (
+                                now + recovery_expectation_check_interval_s
+                            )
 
             if (
                 control_mode == "recovery_replanning"
@@ -1128,6 +1315,7 @@ def record_loop(
                         if recovery_language_auto_select:
                             start_recovery_policy(
                                 replan_label,
+                                observation=obs,
                                 evidence=str(result.get("evidence", "")),
                                 selection_source="Recovery replan VLM",
                                 is_replan=True,
@@ -1148,6 +1336,7 @@ def record_loop(
                         )
                         start_recovery_policy(
                             None,
+                            observation=obs,
                             evidence=error,
                             selection_source="Recovery fallback",
                             is_replan=True,
@@ -1170,6 +1359,7 @@ def record_loop(
                         )
                         start_recovery_policy(
                             None,
+                            observation=obs,
                             evidence="Recovery replanning VLM timed out.",
                             selection_source="Recovery fallback",
                             is_replan=True,
@@ -1193,6 +1383,7 @@ def record_loop(
                     if manual_replan_choice is not None:
                         start_recovery_policy(
                             manual_replan_choice,
+                            observation=obs,
                             evidence=str((pending_replan_label or {}).get("evidence", "")),
                             selection_source="Human-selected recovery replan",
                             is_replan=True,
@@ -1248,13 +1439,26 @@ def record_loop(
                         if recovery_replan_count >= recovery_max_replans:
                             if not recovery_human_notice_logged:
                                 recovery_human_notice_logged = True
-                                control_mode = "human_required_running"
-                                logging.error(
-                                    "恢复方案已切换 %d 次且完成等待期结束（%s）。"
-                                    "需要人工接管，但当前恢复策略继续执行；按 p 返回原始策略。",
-                                    recovery_replan_count,
-                                    reason,
-                                )
+                                if recovery_expectation_switch:
+                                    logging.error(
+                                        "恢复方案已切换 %d 次，Completion VLM 仍未确认 "
+                                        "expectation=%s（%s）。需要人工干预，即将回到原始策略。",
+                                        recovery_replan_count,
+                                        recovery_expectation_id,
+                                        reason,
+                                    )
+                                    capture_hold_pose(obs)
+                                    send_held_pose(obs)
+                                    hold_pose_this_loop = True
+                                    returned_to_original_this_loop = return_to_original()
+                                else:
+                                    control_mode = "human_required_running"
+                                    logging.error(
+                                        "恢复方案已切换 %d 次且完成等待期结束（%s）。"
+                                        "需要人工接管，但当前恢复策略继续执行；按 p 返回原始策略。",
+                                        recovery_replan_count,
+                                        reason,
+                                    )
                         else:
                             trigger_events = [
                                 *recovery_evidence,
@@ -1505,6 +1709,7 @@ def record_loop(
                     }
                     start_recovery_policy(
                         vlm_recovery_label,
+                        observation=obs,
                         evidence=str(result.get("evidence", "")),
                         selection_source="Recovery VLM",
                     )
@@ -1516,6 +1721,7 @@ def record_loop(
                     )
                     start_recovery_policy(
                         None,
+                        observation=obs,
                         evidence=error,
                         selection_source="Recovery fallback",
                         recovery_task_override=single_task,
@@ -1530,6 +1736,7 @@ def record_loop(
                     )
                     start_recovery_policy(
                         None,
+                        observation=obs,
                         evidence="Recovery VLM timed out.",
                         selection_source="Recovery fallback",
                         recovery_task_override=single_task,

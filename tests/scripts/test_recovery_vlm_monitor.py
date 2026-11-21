@@ -18,11 +18,13 @@ import numpy as np
 from PIL import Image
 
 from lerobot.scripts.recovery_vlm_monitor import (
+    RECOVERY_EXPECTATIONS,
     RECOVERY_LANGUAGES,
     REASON_TO_LANGUAGE,
     RecoveryVLMConfig,
     RecoveryVLMMonitor,
     parse_vlm_json,
+    recovery_expectation,
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
@@ -419,6 +421,138 @@ class RecoveryVLMTests(unittest.TestCase):
         response["objects"] = [{"name": "水壶", "location": "盘子旁", "state": "直立"}]
         with self.assertRaisesRegex(ValueError, "spatial_relations"):
             parse_vlm_json(json.dumps(response))
+
+    def test_intervention_expectation_mode_uses_separate_contract(self):
+        request = service._validate_request({
+            "task": self.monitor.task,
+            "trigger_events": self.trigger,
+            "prompt_mode": "intervention_expectation",
+            "frames": [{"elapsed_s": 1, "image": self.monitor._encode_image(self.frame)}],
+        })
+        content = service._build_content(request)
+        self.assertIn("Expectation extension", content[0]["text"])
+        self.assertIn("KETTLE_ON_PLATE", content[0]["text"])
+
+        response = {
+            "objects": [{"name": "水壶", "location": "盘子旁", "state": "直立"}],
+            "spatial_relations": ["水壶仍在绿色盘子外"],
+            "failure_detected": True,
+            "failure_reason_id": "KETTLE_GRASP_FAILED",
+            "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+            "expectation": "KETTLE_ON_PLATE",
+            "confidence": 0.8,
+            "evidence": "水壶仍在桌面",
+        }
+        parsed = parse_vlm_json(json.dumps(response), require_expectation=True)
+        self.assertEqual(parsed["expectation"], "KETTLE_ON_PLATE")
+
+        response["expectation"] = "KETTLE_UPRIGHT"
+        with self.assertRaisesRegex(ValueError, "expectation"):
+            parse_vlm_json(json.dumps(response), require_expectation=True)
+
+    def test_expectation_mapping_matches_handoff_conditions(self):
+        self.assertEqual(RECOVERY_EXPECTATIONS, service.RECOVERY_EXPECTATIONS)
+        self.assertEqual(
+            recovery_expectation("GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE")["expectation"],
+            "KETTLE_ON_PLATE",
+        )
+        self.assertEqual(
+            recovery_expectation("UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE")["expectation"],
+            "KETTLE_UPRIGHT",
+        )
+        self.assertTrue(
+            recovery_expectation("REGRASP_KETTLE_AND_CENTER_ON_PLATE")["requires_sam2"]
+        )
+        fallback = recovery_expectation(None)
+        self.assertEqual(fallback["expectation"], "KETTLE_PLACED_AND_CENTERED")
+        self.assertTrue(fallback["requires_sam2"])
+
+    def test_completion_mode_compares_initial_and_current_head_frames(self):
+        initial = np.zeros((8, 10, 3), dtype=np.uint8)
+        current = np.ones((8, 10, 3), dtype=np.uint8)
+        request = service._validate_request({
+            "task": self.monitor.task,
+            "trigger_events": [],
+            "prompt_mode": "completion_expectation",
+            "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+            "expectation": "KETTLE_ON_PLATE",
+            "frames": [
+                {"elapsed_s": 0, "image": self.monitor._encode_image(initial)},
+                {"elapsed_s": 10, "image": self.monitor._encode_image(current)},
+            ],
+        })
+        content = service._build_content(request)
+        self.assertEqual(len(content), 3)
+        self.assertIn("当前图像本身", content[0]["text"])
+        self.assertIn("KETTLE_ON_PLATE", content[0]["text"])
+        self.assertIn("盘面被水壶遮挡", content[0]["text"])
+        self.assertIn("精确居中由外部 SAM2", content[0]["text"])
+        self.assertEqual(content[1]["image"].size, (10, 8))
+        self.assertEqual(content[2]["image"].size, (10, 8))
+
+        response = {
+            "satisfies_expectation": True,
+            "expectation": "KETTLE_ON_PLATE",
+            "confidence": 0.9,
+            "satisfied_conditions": ["水壶在绿色盘子上"],
+            "missing_conditions": [],
+            "evidence": "当前图像显示水壶在盘面上",
+        }
+        parsed = service.parse_completion_result(json.dumps(response))
+        self.assertTrue(parsed["satisfies_expectation"])
+
+    def test_completion_prompt_infers_on_plate_when_kettle_occludes_initial_plate(self):
+        request = service._validate_request({
+            "task": self.monitor.task,
+            "trigger_events": [],
+            "prompt_mode": "completion_expectation",
+            "recovery_language_id": "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+            "expectation": "KETTLE_ON_PLATE",
+            "frames": [
+                {"elapsed_s": 0, "image": self.monitor._encode_image(self.frame)},
+                {"elapsed_s": 10, "image": self.monitor._encode_image(self.frame)},
+            ],
+        })
+        prompt = service._build_content(request)[0]["text"]
+        self.assertIn("目标仍然是“水壶放在绿色盘子上”", prompt)
+        self.assertIn("水壶本身完全遮挡了盘子", prompt)
+        self.assertIn("不得仅因为当前图像看不到完整盘面而输出 false", prompt)
+        self.assertIn("不能仅凭“盘子不可见”判定完成", prompt)
+        self.assertIn("当前水壶位于白色桌面且与初始盘区明显不一致", prompt)
+
+    def test_monitor_completion_request_captures_recovery_start_frame(self):
+        monitor = RecoveryVLMMonitor(
+            RecoveryVLMConfig(enable=True),
+            task=self.monitor.task,
+            output_path=Path(self.directory.name) / "completion-events.jsonl",
+            expectation_switch=True,
+        )
+        monitor.begin_episode(3)
+        self.frame.fill(10)
+        with patch("lerobot.scripts.recovery_vlm_monitor.time.monotonic", return_value=100):
+            self.assertTrue(
+                monitor.begin_completion_tracking(
+                    {"head": self.frame},
+                    "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+                )
+            )
+        self.frame.fill(20)
+        request_id = monitor.request_completion(
+            {"head": self.frame},
+            "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",
+            now=110,
+            check_interval_s=10,
+            recovery_replan_count=0,
+        )
+        self.assertIsInstance(request_id, int)
+        job = monitor._jobs.get_nowait()
+        self.assertEqual(job["kind"], "completion_expectation")
+        self.assertEqual(job["expectation"], "KETTLE_ON_PLATE")
+        self.assertEqual(job["check_interval_s"], 10)
+        self.assertEqual(job["recovery_replan_count"], 0)
+        self.assertEqual(len(job["frames"]), 2)
+        self.assertEqual(int(job["frames"][0]["frame"][0, 0, 0]), 10)
+        self.assertEqual(int(job["frames"][1]["frame"][0, 0, 0]), 20)
 
 
 if __name__ == "__main__":

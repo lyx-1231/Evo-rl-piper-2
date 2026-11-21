@@ -26,11 +26,16 @@ from PIL import Image, UnidentifiedImageError
 # Keep these aliases available for clients/tests using the service contract.
 from recovery_vlm_single_image import (
     FAILURE_REASONS as FAILURE_REASONS,
+    RECOVERY_EXPECTATIONS as RECOVERY_EXPECTATIONS,
     RECOVERY_LANGUAGES as RECOVERY_LANGUAGES,
     REASON_TO_LANGUAGE as REASON_TO_LANGUAGE,
     _parse_and_validate as _parse_and_validate,
+    build_completion_prompt,
+    build_intervention_prompt,
     build_prompt,
+    parse_completion_result,
     parse_result,
+    recovery_expectation,
 )
 
 LOGGER = logging.getLogger("recovery_vlm_service")
@@ -92,7 +97,13 @@ class QwenRuntime:
         raw = self.processor.batch_decode(
             trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False
         )[0]
-        result = parse_result(raw)
+        if request["prompt_mode"] == "completion_expectation":
+            result = parse_completion_result(raw)
+        else:
+            result = parse_result(
+                raw,
+                require_expectation=request["prompt_mode"] == "intervention_expectation",
+            )
         result["raw_response"] = raw
         result["server_inference_s"] = round(time.monotonic() - started, 3)
         return result
@@ -105,14 +116,25 @@ def _validate_request(payload: Any) -> dict[str, Any]:
     frames = payload.get("frames")
     trigger_events = payload.get("trigger_events", [])
     max_new_tokens = payload.get("max_new_tokens", 512)
+    prompt_mode = payload.get("prompt_mode", "intervention")
     if not isinstance(task, str) or not task.strip() or len(task) > 2000:
         raise ValueError("task must be a non-empty string of at most 2000 characters")
     if not isinstance(max_new_tokens, int) or isinstance(max_new_tokens, bool) or not 32 <= max_new_tokens <= 512:
         raise ValueError("max_new_tokens must be an integer between 32 and 512")
     if not isinstance(trigger_events, list):
         raise ValueError("trigger_events must be a list")
-    if not isinstance(frames, list) or len(frames) != 1:
-        raise ValueError("frames must contain exactly one current head frame; restart the rollout client if it sends history or images.previous/current")
+    if prompt_mode not in {"intervention", "intervention_expectation", "completion_expectation"}:
+        raise ValueError("unsupported prompt_mode")
+    expected_frame_count = 2 if prompt_mode == "completion_expectation" else 1
+    if not isinstance(frames, list) or len(frames) != expected_frame_count:
+        if prompt_mode == "intervention":
+            raise ValueError(
+                "frames must contain exactly one current head frame; restart the rollout "
+                "client if it sends history or images.previous/current"
+            )
+        raise ValueError(
+            f"{prompt_mode} requires exactly {expected_frame_count} head frame(s)"
+        )
     previous_t = -math.inf
     for frame in frames:
         if not isinstance(frame, dict) or not isinstance(frame.get("image"), str):
@@ -124,18 +146,52 @@ def _validate_request(payload: Any) -> dict[str, Any]:
         ):
             raise ValueError("frames.elapsed_s must be finite, nonnegative and strictly increasing")
         previous_t = elapsed_s
-    return {
+    request = {
         "task": task,
         "trigger_events": trigger_events,
         "max_new_tokens": max_new_tokens,
         "frames": frames,
+        "prompt_mode": prompt_mode,
     }
+    if prompt_mode == "completion_expectation":
+        recovery_language_id = payload.get("recovery_language_id")
+        expectation = payload.get("expectation")
+        if recovery_language_id is not None and not isinstance(recovery_language_id, str):
+            raise ValueError("recovery_language_id must be a string or null")
+        if recovery_language_id is not None and recovery_language_id not in RECOVERY_LANGUAGES:
+            raise ValueError("recovery_language_id is not a supported recovery language")
+        expected = recovery_expectation(recovery_language_id)
+        if expectation != expected["expectation"]:
+            raise ValueError(
+                f"expectation must be {expected['expectation']!r} for this recovery language"
+            )
+        request["recovery_language_id"] = recovery_language_id
+        request["expectation"] = expectation
+        request["expectation_description"] = expected["description"]
+    return request
 
 
 def _build_content(request: dict[str, Any]) -> list[dict[str, Any]]:
     """Use the standalone benchmark prompt with authoritative detector context."""
-    image = _decode_image(request["frames"][0]["image"])
-    image.thumbnail((640, 640), Image.Resampling.LANCZOS)
+    images = [_decode_image(frame["image"]) for frame in request["frames"]]
+    for image in images:
+        image.thumbnail((640, 640), Image.Resampling.LANCZOS)
+    if request["prompt_mode"] == "completion_expectation":
+        return [
+            {
+                "type": "text",
+                "text": build_completion_prompt(
+                    request["task"],
+                    request["recovery_language_id"],
+                    request["expectation"],
+                    request["expectation_description"],
+                ),
+            },
+            {"type": "image", "image": images[0]},
+            {"type": "image", "image": images[1]},
+        ]
+
+    image = images[0]
     trigger = "none"
     context_lines = []
     for event in request.get("trigger_events", []):
@@ -164,7 +220,15 @@ def _build_content(request: dict[str, Any]) -> list[dict[str, Any]]:
         }:
             trigger = "vlac_stalled"
     return [
-        {"type": "text", "text": build_prompt(request["task"], trigger, "\n".join(context_lines))},
+        {
+            "type": "text",
+            "text": build_intervention_prompt(
+                request["task"],
+                trigger,
+                "\n".join(context_lines),
+                include_expectation=request["prompt_mode"] == "intervention_expectation",
+            ),
+        },
         {"type": "image", "image": image},
     ]
 

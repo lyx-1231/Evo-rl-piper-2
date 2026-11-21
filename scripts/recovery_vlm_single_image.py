@@ -30,6 +30,36 @@ REASON_TO_LANGUAGE = {
     "KETTLE_PLACEMENT_MISALIGNED": "REGRASP_KETTLE_AND_CENTER_ON_PLATE",
 }
 
+RECOVERY_EXPECTATIONS = {
+    "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE": {
+        "expectation": "KETTLE_ON_PLATE",
+        "description": "The kettle is placed on the green plate.",
+        "requires_sam2": False,
+    },
+    "UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE": {
+        "expectation": "KETTLE_UPRIGHT",
+        "description": "The kettle is upright and is not tipped over.",
+        "requires_sam2": False,
+    },
+    "REGRASP_KETTLE_AND_CENTER_ON_PLATE": {
+        "expectation": "KETTLE_PLACED_AND_CENTERED",
+        "description": "The kettle is placed at the center of the green plate.",
+        "requires_sam2": True,
+    },
+}
+FALLBACK_RECOVERY_EXPECTATION = {
+    "expectation": "KETTLE_PLACED_AND_CENTERED",
+    "description": "The kettle is placed at the center of the green plate.",
+    "requires_sam2": True,
+}
+
+
+def recovery_expectation(recovery_language_id: str | None) -> dict[str, Any]:
+    """Return the canonical local handoff expectation for a recovery language."""
+    if recovery_language_id in RECOVERY_EXPECTATIONS:
+        return dict(RECOVERY_EXPECTATIONS[recovery_language_id])
+    return dict(FALLBACK_RECOVERY_EXPECTATION)
+
 
 def _parse_and_validate(text: str) -> dict[str, Any]:
     candidate = text.strip()
@@ -174,7 +204,128 @@ confidence 是所选诊断的自评置信度，不是经过校准的概率。
 """
 
 
-def parse_result(text: str) -> dict[str, Any]:
+def build_intervention_prompt(
+    task: str,
+    trigger: str,
+    context: str,
+    *,
+    include_expectation: bool = False,
+) -> str:
+    """Build the original intervention prompt, optionally adding an expectation field."""
+    prompt = build_prompt(task, trigger, context)
+    if not include_expectation:
+        return prompt
+    expectation_lines = "\n".join(
+        f"- {language_id}: {definition['expectation']} - {definition['description']}"
+        for language_id, definition in RECOVERY_EXPECTATIONS.items()
+    )
+    fallback = FALLBACK_RECOVERY_EXPECTATION
+    return (
+        prompt
+        + "\nExpectation extension：本次响应还必须在顶层 JSON 中包含 `expectation`。"
+        "\n它是恢复策略完成局部纠错、准备切回原始策略时的可观察目标，不是整条长时序任务的完成条件。"
+        "\n按最终 recovery_language_id 选择固定 expectation："
+        f"\n{expectation_lines}"
+        "\n如果没有合法 recovery_language_id，expectation 必须为 "
+        f"`{fallback['expectation']}`（{fallback['description']}）。"
+        "\n不得创造其他 expectation 值。JSON 中仍只输出一个对象，不要输出 Markdown。"
+    )
+
+
+def build_completion_prompt(
+    task: str,
+    recovery_language_id: str | None,
+    expectation: str,
+    expectation_description: str,
+) -> str:
+    """Build a separate two-image prompt for local recovery handoff verification."""
+    language = recovery_language_id or "NO_VALID_RECOVERY_LANGUAGE"
+    return f"""你是机器人恢复策略的局部完成判断器。输入两张 head 相机图像：
+1. 第一张图像是刚切换到恢复策略时的初始图像；
+2. 第二张图像是恢复策略执行后的当前图像。
+
+原始任务：{task}
+恢复 language：{language}
+目标 expectation：{expectation}
+目标条件：{expectation_description}
+
+你必须明确判断“当前图像本身”是否已经满足目标条件，而不是只判断当前图像是否与初始图像不同。
+场景发生变化但目标条件未满足时，必须输出 false。
+无法可靠判断时必须保守输出 false，并在 missing_conditions 中说明缺失信息。
+
+必须按 expectation 分别判断，不得把两个标准混用：
+- 当 expectation=KETTLE_ON_PLATE 时，目标仍然是“水壶放在绿色盘子上”，不是“当前看不到盘子”。
+  如果第一张初始图像中能看到绿色盘子，而第二张当前图像中水壶位于初始盘区、由盘面或对应浅色底座支撑，
+  并且水壶本身完全遮挡了盘子，则必须判定 satisfies_expectation=true。不得仅因为当前图像看不到完整盘面而输出 false。
+  如果当前图像只是看不到盘子，但水壶位于其他桌面区域、与初始盘区明显不一致，或没有证据表明水壶覆盖初始盘区并受到盘面支撑，
+  则不能仅凭“盘子不可见”判定完成，必须输出 false。
+- 当 expectation=KETTLE_PLACED_AND_CENTERED 时，需要利用第一张初始图像中的盘区判断当前水壶是否位于对应盘区：
+  - 如果水壶位于初始盘区、底部或主体由盘面/浅色底座支撑，即使盘面被水壶遮挡，也视为在盘子上；
+  - 如果当前水壶位于白色桌面且与初始盘区明显不一致，或底部直接由桌面支撑，必须输出 false；
+  - VLM 只判断是否位于对应盘区，不要求 VLM 精确证明居中；精确居中由外部 SAM2 几何检测独立确认。
+
+只输出一个合法 JSON 对象，不要输出 Markdown 或 JSON 之外的文字：
+{{"satisfies_expectation":false,
+"expectation":"{expectation}",
+"confidence":0.5,
+"satisfied_conditions":[],
+"missing_conditions":["尚不满足的可观察条件"],
+"evidence":"当前图像中支持判断的关键可见证据"}}
+confidence 是自评置信度，不是经过校准的概率。
+"""
+
+
+def parse_completion_result(text: str) -> dict[str, Any]:
+    """Parse and validate the completion-VLM response contract."""
+    candidate = text.strip()
+    if candidate.startswith("```"):
+        candidate = re.sub(r"^```(?:json)?\s*|\s*```$", "", candidate, flags=re.IGNORECASE)
+    decoder = json.JSONDecoder()
+    document = None
+    for match in re.finditer(r"\{", candidate):
+        try:
+            parsed, _ = decoder.raw_decode(candidate[match.start():])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            document = parsed
+            break
+    if document is None:
+        raise ValueError("completion model response did not contain a JSON object")
+
+    satisfied = document.get("satisfies_expectation")
+    expectation = document.get("expectation")
+    confidence = document.get("confidence")
+    satisfied_conditions = document.get("satisfied_conditions")
+    missing_conditions = document.get("missing_conditions")
+    evidence = document.get("evidence")
+    if not isinstance(satisfied, bool):
+        raise ValueError("satisfies_expectation must be a boolean")
+    if not isinstance(expectation, str) or not expectation:
+        raise ValueError("expectation must be a non-empty string")
+    if not isinstance(confidence, (int, float)) or isinstance(confidence, bool) or not 0 <= confidence <= 1:
+        raise ValueError("completion confidence must be in [0, 1]")
+    if not isinstance(satisfied_conditions, list) or any(
+        not isinstance(item, str) for item in satisfied_conditions
+    ):
+        raise ValueError("satisfied_conditions must be a list of strings")
+    if not isinstance(missing_conditions, list) or any(
+        not isinstance(item, str) for item in missing_conditions
+    ):
+        raise ValueError("missing_conditions must be a list of strings")
+    if not isinstance(evidence, str):
+        raise ValueError("completion evidence must be a string")
+    return {
+        "satisfies_expectation": satisfied,
+        "expectation": expectation,
+        "confidence": float(confidence),
+        "satisfied_conditions": satisfied_conditions,
+        "missing_conditions": missing_conditions,
+        "evidence": evidence,
+    }
+
+
+def parse_result(text: str, *, require_expectation: bool = False) -> dict[str, Any]:
     # Reuse the rollout service's exact reason/language validation.
     diagnosis = _parse_and_validate(text)
     decoder = json.JSONDecoder()
@@ -200,10 +351,21 @@ def parse_result(text: str) -> dict[str, Any]:
     if not isinstance(relations, list) or any(not isinstance(item, str) for item in relations):
         raise ValueError("spatial_relations must be a list of strings")
     language_id = diagnosis["recovery_language_id"]
+    expectation = document.get("expectation")
+    expected_definition = recovery_expectation(language_id)
+    if require_expectation:
+        if expectation != expected_definition["expectation"]:
+            raise ValueError(
+                f"expectation must be {expected_definition['expectation']!r} "
+                f"for recovery_language_id={language_id!r}"
+            )
+    elif expectation is not None and not isinstance(expectation, str):
+        raise ValueError("expectation must be a string when provided")
     return {
         "objects": objects,
         "spatial_relations": relations,
         **diagnosis,
         "recovery_language": RECOVERY_LANGUAGES.get(language_id),
+        **({"expectation": expectation} if expectation is not None else {}),
     }
 

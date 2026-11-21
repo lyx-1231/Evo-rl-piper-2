@@ -32,6 +32,38 @@ FAILURE_REASONS = {
     "NO_CLEAR_FAILURE",
     "UNCERTAIN_FAILURE",
 }
+
+RECOVERY_EXPECTATIONS = {
+    "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE": {
+        "expectation": "KETTLE_ON_PLATE",
+        "description": "The kettle is placed on the green plate.",
+        "requires_sam2": False,
+    },
+    "UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE": {
+        "expectation": "KETTLE_UPRIGHT",
+        "description": "The kettle is upright and is not tipped over.",
+        "requires_sam2": False,
+    },
+    "REGRASP_KETTLE_AND_CENTER_ON_PLATE": {
+        "expectation": "KETTLE_PLACED_AND_CENTERED",
+        "description": "The kettle is placed at the center of the green plate.",
+        "requires_sam2": True,
+    },
+}
+FALLBACK_RECOVERY_EXPECTATION = {
+    "expectation": "KETTLE_PLACED_AND_CENTERED",
+    "description": "The kettle is placed at the center of the green plate.",
+    "requires_sam2": True,
+}
+
+
+def recovery_expectation(recovery_language_id: str | None) -> dict[str, Any]:
+    """Return the canonical local handoff expectation for a recovery language."""
+    if recovery_language_id in RECOVERY_EXPECTATIONS:
+        return dict(RECOVERY_EXPECTATIONS[recovery_language_id])
+    return dict(FALLBACK_RECOVERY_EXPECTATION)
+
+
 @dataclass
 class RecoveryVLMConfig:
     enable: bool = False
@@ -92,7 +124,7 @@ class RecoveryVLMConfig:
             raise ValueError("recovery_vlm.jpeg_quality must be between 30 and 100.")
 
 
-def parse_vlm_json(text: str) -> dict[str, Any]:
+def parse_vlm_json(text: str, *, require_expectation: bool = False) -> dict[str, Any]:
     """Parse the same structured response contract used by the single-image benchmark."""
     candidate = text.strip()
     if candidate.startswith("```"):
@@ -141,7 +173,17 @@ def parse_vlm_json(text: str) -> dict[str, Any]:
         raise ValueError("VLM objects must contain name/location/state strings.")
     if not isinstance(relations, list) or any(not isinstance(item, str) for item in relations):
         raise ValueError("VLM spatial_relations must be a list of strings.")
-    return {
+    expectation = result.get("expectation")
+    expected_definition = recovery_expectation(language_id)
+    if require_expectation:
+        if expectation != expected_definition["expectation"]:
+            raise ValueError(
+                f"VLM expectation must be {expected_definition['expectation']!r} "
+                f"for recovery_language_id={language_id!r}."
+            )
+    elif expectation is not None and not isinstance(expectation, str):
+        raise ValueError("VLM expectation must be a string when provided.")
+    parsed = {
         "objects": objects,
         "spatial_relations": relations,
         "failure_detected": detected,
@@ -151,14 +193,25 @@ def parse_vlm_json(text: str) -> dict[str, Any]:
         "confidence": float(confidence),
         "evidence": evidence,
     }
+    if expectation is not None:
+        parsed["expectation"] = expectation
+    return parsed
 
 
 class RecoveryVLMMonitor:
     """Freezes one current head frame when VLAC/SAM2 reports an intervention."""
 
-    def __init__(self, config: RecoveryVLMConfig, task: str, output_path: str | Path | None = None):
+    def __init__(
+        self,
+        config: RecoveryVLMConfig,
+        task: str,
+        output_path: str | Path | None = None,
+        *,
+        expectation_switch: bool = False,
+    ):
         self.config = config
         self.task = task
+        self.expectation_switch = bool(expectation_switch)
         self.output_path = Path(output_path or config.output_path or "/tmp/cup_recovery_vlm.jsonl").expanduser()
         # Keep at most one pending snapshot. When CPU inference is slow,
         # pending detector events are merged into the next request instead.
@@ -174,6 +227,10 @@ class RecoveryVLMMonitor:
         self._latest_label: dict[str, str] | None = None
         self._next_request_id = 1
         self._results: dict[int, dict[str, Any]] = {}
+        self._completion_initial_frame: np.ndarray | None = None
+        self._completion_started_t: float | None = None
+        self._completion_recovery_language_id: str | None = None
+        self._completion_expectation: str | None = None
         self.run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
     def start(self) -> None:
@@ -211,6 +268,7 @@ class RecoveryVLMMonitor:
         self._active = True
         self._sample_count = 0
         with self._write_lock:
+            self._clear_completion_tracking_locked()
             self._latest_label = None
             self._results.clear()
 
@@ -227,6 +285,7 @@ class RecoveryVLMMonitor:
 
     def end_episode(self) -> None:
         self._active = False
+        self.clear_completion_tracking()
         try:
             self._emit({
                 "event": "episode_end", "run_id": self.run_id,
@@ -299,6 +358,83 @@ class RecoveryVLMMonitor:
     ) -> int | None:
         """Queue an explicit manual recovery diagnosis using the current head frame."""
         return self.update(observation, trigger_events=trigger_events, now=now)
+
+    def begin_completion_tracking(
+        self,
+        observation: dict[str, Any],
+        recovery_language_id: str | None,
+    ) -> bool:
+        """Capture the recovery-switch head frame as the completion comparison baseline."""
+        frame = observation.get("head")
+        if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[-1] != 3 or frame.dtype != np.uint8:
+            LOGGER.warning("Completion VLM baseline unavailable: missing valid head RGB observation.")
+            return False
+        definition = recovery_expectation(recovery_language_id)
+        with self._write_lock:
+            self._completion_initial_frame = np.array(frame, copy=True, order="C")
+            self._completion_started_t = time.monotonic()
+            self._completion_recovery_language_id = recovery_language_id
+            self._completion_expectation = str(definition["expectation"])
+        return True
+
+    def request_completion(
+        self,
+        observation: dict[str, Any],
+        recovery_language_id: str | None,
+        now: float | None = None,
+        *,
+        check_interval_s: float | None = None,
+        recovery_replan_count: int | None = None,
+    ) -> int | None:
+        """Queue a completion-VLM comparison using the stored switch frame and current frame."""
+        if not self.expectation_switch:
+            return None
+        current = observation.get("head")
+        if (
+            not isinstance(current, np.ndarray)
+            or current.ndim != 3
+            or current.shape[-1] != 3
+            or current.dtype != np.uint8
+        ):
+            LOGGER.debug("Completion VLM skipped: missing valid current head RGB observation.")
+            return None
+        now = time.monotonic() if now is None else now
+        definition = recovery_expectation(recovery_language_id)
+        with self._write_lock:
+            initial = self._completion_initial_frame
+            started_t = self._completion_started_t
+            language_id = self._completion_recovery_language_id
+            expectation_id = self._completion_expectation
+        if initial is None or started_t is None or expectation_id != definition["expectation"]:
+            LOGGER.warning("Completion VLM skipped: no matching recovery-start baseline.")
+            return None
+        elapsed_s = max(now - started_t, 1e-3)
+        return self._enqueue_job({
+            "kind": "completion_expectation",
+            "episode_index": self._episode_index,
+            "attempt_index": self._attempt_index,
+            "elapsed_s": elapsed_s,
+            "sample_index": 0,
+            "frames": [
+                {"elapsed_s": 0.0, "frame": initial},
+                {"elapsed_s": elapsed_s, "frame": np.array(current, copy=True, order="C")},
+            ],
+            "trigger_events": [],
+            "recovery_language_id": language_id,
+            "expectation": expectation_id,
+            "check_interval_s": check_interval_s,
+            "recovery_replan_count": recovery_replan_count,
+        })
+
+    def clear_completion_tracking(self) -> None:
+        with self._write_lock:
+            self._clear_completion_tracking_locked()
+
+    def _clear_completion_tracking_locked(self) -> None:
+        self._completion_initial_frame = None
+        self._completion_started_t = None
+        self._completion_recovery_language_id = None
+        self._completion_expectation = None
 
     def _enqueue_job(self, job: dict[str, Any]) -> int:
         with self._write_lock:
@@ -438,6 +574,10 @@ class RecoveryVLMMonitor:
         constrained["failure_reason_id"] = "KETTLE_PLACEMENT_MISALIGNED"
         constrained["recovery_language_id"] = "REGRASP_KETTLE_AND_CENTER_ON_PLATE"
         constrained["recovery_language"] = RECOVERY_LANGUAGES[constrained["recovery_language_id"]]
+        if self.expectation_switch:
+            constrained["expectation"] = recovery_expectation(
+                constrained["recovery_language_id"]
+            )["expectation"]
         constrained["detector_override"] = "sam2_placement_misaligned"
         constrained["vlm_failure_reason_id"] = result.get("failure_reason_id")
         constrained["vlm_recovery_language_id"] = result.get("recovery_language_id")
@@ -447,21 +587,48 @@ class RecoveryVLMMonitor:
         )
         return constrained
 
-    def _build_single_image_prompt(self, trigger: str = "none", context: str = "") -> str:
+    def _build_single_image_prompt(
+        self,
+        trigger: str = "none",
+        context: str = "",
+        *,
+        include_expectation: bool = False,
+    ) -> str:
         """Load the benchmark prompt so rollout and standalone tests cannot diverge."""
         try:
-            from recovery_vlm_single_image import build_prompt
+            from recovery_vlm_single_image import build_intervention_prompt
         except ModuleNotFoundError:
             shared_scripts = Path(__file__).resolve().parents[3] / "scripts"
             if str(shared_scripts) not in __import__("sys").path:
                 __import__("sys").path.insert(0, str(shared_scripts))
             try:
-                from recovery_vlm_single_image import build_prompt
+                from recovery_vlm_single_image import build_intervention_prompt
             except ModuleNotFoundError as exc:
                 raise RuntimeError(
                     f"Could not import the shared recovery prompt from {shared_scripts}"
                 ) from exc
-        return build_prompt(self.task, trigger, context)
+        return build_intervention_prompt(
+            self.task,
+            trigger,
+            context,
+            include_expectation=include_expectation,
+        )
+
+    def _build_completion_prompt(self, job: dict[str, Any]) -> str:
+        try:
+            from recovery_vlm_single_image import build_completion_prompt
+        except ModuleNotFoundError:
+            shared_scripts = Path(__file__).resolve().parents[3] / "scripts"
+            if str(shared_scripts) not in __import__("sys").path:
+                __import__("sys").path.insert(0, str(shared_scripts))
+            from recovery_vlm_single_image import build_completion_prompt
+        definition = recovery_expectation(job.get("recovery_language_id"))
+        return build_completion_prompt(
+            self.task,
+            job.get("recovery_language_id"),
+            definition["expectation"],
+            definition["description"],
+        )
 
     @staticmethod
     def _extract_deepseek_content(response_json: dict[str, Any]) -> str:
@@ -493,6 +660,7 @@ class RecoveryVLMMonitor:
         raise ValueError(f"DeepSeek response content is empty (finish_reason={finish_reason!r})")
 
     def _infer_qwen(self, job: dict[str, Any]) -> dict[str, Any]:
+        is_completion = job.get("kind") == "completion_expectation"
         payload = {
             "task": self.task,
             "max_new_tokens": self.config.max_new_tokens,
@@ -502,6 +670,12 @@ class RecoveryVLMMonitor:
                 for item in job["frames"]
             ],
         }
+        if is_completion:
+            payload["prompt_mode"] = "completion_expectation"
+            payload["recovery_language_id"] = job.get("recovery_language_id")
+            payload["expectation"] = job["expectation"]
+        elif self.expectation_switch:
+            payload["prompt_mode"] = "intervention_expectation"
         request = urllib.request.Request(
             self.config.service_url,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -516,20 +690,51 @@ class RecoveryVLMMonitor:
             raise RuntimeError(f"Qwen service returned HTTP {exc.code}: {detail}") from exc
         if not isinstance(response_json, dict):
             raise ValueError("Qwen service response must be a JSON object.")
-        result = parse_vlm_json(json.dumps(response_json, ensure_ascii=False))
+        if is_completion:
+            try:
+                from recovery_vlm_single_image import parse_completion_result
+            except ModuleNotFoundError:
+                shared_scripts = Path(__file__).resolve().parents[3] / "scripts"
+                if str(shared_scripts) not in __import__("sys").path:
+                    __import__("sys").path.insert(0, str(shared_scripts))
+                from recovery_vlm_single_image import parse_completion_result
+            result = parse_completion_result(json.dumps(response_json, ensure_ascii=False))
+        else:
+            result = parse_vlm_json(
+                json.dumps(response_json, ensure_ascii=False),
+                require_expectation=self.expectation_switch,
+            )
         result["raw_response"] = response_json.get("raw_response")
         if "server_inference_s" in response_json:
             result["server_inference_s"] = float(response_json["server_inference_s"])
         return result
 
     def _infer_deepseek(self, job: dict[str, Any]) -> dict[str, Any]:
-        frame = job["frames"][0]["frame"]
-        image_data_url = f"data:image/jpeg;base64,{self._encode_image(frame)}"
         trigger_events = job["trigger_events"]
-        prompt = self._build_single_image_prompt(
-            self._detector_prompt_trigger(trigger_events),
-            self._detector_prompt_context(trigger_events),
-        )
+        is_completion = job.get("kind") == "completion_expectation"
+        if is_completion:
+            prompt = self._build_completion_prompt(job)
+            image_parts = [
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": f"data:image/jpeg;base64,{self._encode_image(item['frame'])}"
+                    },
+                }
+                for item in job["frames"]
+            ]
+        else:
+            prompt = self._build_single_image_prompt(
+                self._detector_prompt_trigger(trigger_events),
+                self._detector_prompt_context(trigger_events),
+                include_expectation=self.expectation_switch,
+            )
+            image_parts = [{
+                "type": "image_url",
+                "image_url": {
+                    "url": f"data:image/jpeg;base64,{self._encode_image(job['frames'][0]['frame'])}"
+                },
+            }]
 
         def call(text_prompt: str) -> tuple[str, dict[str, Any]]:
             payload = {
@@ -538,7 +743,7 @@ class RecoveryVLMMonitor:
                     "role": "user",
                     "content": [
                         {"type": "text", "text": text_prompt},
-                        {"type": "image_url", "image_url": {"url": image_data_url}},
+                        *image_parts,
                     ],
                 }],
                 "temperature": 0,
@@ -594,7 +799,20 @@ class RecoveryVLMMonitor:
 
         raw_text, metadata = call(prompt)
         try:
-            result = parse_vlm_json(raw_text)
+            if is_completion:
+                try:
+                    from recovery_vlm_single_image import parse_completion_result
+                except ModuleNotFoundError:
+                    shared_scripts = Path(__file__).resolve().parents[3] / "scripts"
+                    if str(shared_scripts) not in __import__("sys").path:
+                        __import__("sys").path.insert(0, str(shared_scripts))
+                    from recovery_vlm_single_image import parse_completion_result
+                result = parse_completion_result(raw_text)
+            else:
+                result = parse_vlm_json(
+                    raw_text,
+                    require_expectation=self.expectation_switch,
+                )
         except Exception as first_exc:
             retry_prompt = (
                 prompt
@@ -603,7 +821,20 @@ class RecoveryVLMMonitor:
             )
             try:
                 retry_text, retry_metadata = call(retry_prompt)
-                result = parse_vlm_json(retry_text)
+                if is_completion:
+                    try:
+                        from recovery_vlm_single_image import parse_completion_result
+                    except ModuleNotFoundError:
+                        shared_scripts = Path(__file__).resolve().parents[3] / "scripts"
+                        if str(shared_scripts) not in __import__("sys").path:
+                            __import__("sys").path.insert(0, str(shared_scripts))
+                        from recovery_vlm_single_image import parse_completion_result
+                    result = parse_completion_result(retry_text)
+                else:
+                    result = parse_vlm_json(
+                        retry_text,
+                        require_expectation=self.expectation_switch,
+                    )
                 retry_metadata["retry_after_parse_error"] = True
                 retry_metadata["first_attempt"] = {
                     "raw_response": metadata.get("raw_response"),
@@ -635,8 +866,10 @@ class RecoveryVLMMonitor:
             except queue.Empty:
                 continue
             started_t = time.monotonic()
+            is_completion = job.get("kind") == "completion_expectation"
             event = {
-                "event": "prediction", "run_id": self.run_id,
+                "event": "completion_prediction" if is_completion else "prediction",
+                "run_id": self.run_id,
                 "provider": self.config.provider,
                 "request_id": job.get("request_id"),
                 "request_ids": job.get("request_ids", [job.get("request_id")]),
@@ -648,18 +881,26 @@ class RecoveryVLMMonitor:
                 "clip_duration_s": round(job["frames"][-1]["elapsed_s"] - job["frames"][0]["elapsed_s"], 3),
                 "timestamp_utc": datetime.now(timezone.utc).isoformat(), "inference_s": None,
             }
+            for metadata_key in ("check_interval_s", "recovery_replan_count"):
+                if metadata_key in job:
+                    event[metadata_key] = job[metadata_key]
             try:
                 result = self._apply_detector_constraints(job, self._infer(job))
                 event.update(result)
                 event["inference_s"] = round(time.monotonic() - started_t, 3)
                 recovery_language_id = result.get("recovery_language_id")
-                if recovery_language_id in RECOVERY_LANGUAGES:
+                if not is_completion and recovery_language_id in RECOVERY_LANGUAGES:
                     with self._write_lock:
                         self._latest_label = {
                             "failure_reason_id": str(result.get("failure_reason_id", "")),
                             "recovery_language_id": recovery_language_id,
                             "recovery_language": RECOVERY_LANGUAGES[recovery_language_id],
                             "provider": self.config.provider,
+                            **(
+                                {"expectation": result["expectation"]}
+                                if "expectation" in result
+                                else {}
+                            ),
                         }
                 result_for_controller = {
                     "ok": True,
@@ -671,17 +912,41 @@ class RecoveryVLMMonitor:
                     for request_id in job.get("request_ids", [job.get("request_id")]):
                         if request_id is not None:
                             self._results[int(request_id)] = result_for_controller
-                log_result = LOGGER.warning if result["failure_detected"] else LOGGER.info
-                log_result(
-                    "Recovery VLM episode=%s provider=%s: judgment=%s, recovery_id=%s, "
-                    "evidence=%s",
-                    job["episode_index"], self.config.provider,
-                    result["failure_reason_id"], result["recovery_language_id"],
-                    str(result["evidence"]).replace("\n", " "),
-                )
+                if is_completion:
+                    LOGGER.warning(
+                        "Completion VLM episode=%s provider=%s: satisfies=%s, "
+                        "expectation=%s, evidence=%s",
+                        job["episode_index"],
+                        self.config.provider,
+                        result["satisfies_expectation"],
+                        result["expectation"],
+                        str(result["evidence"]).replace("\n", " "),
+                    )
+                else:
+                    log_result = LOGGER.warning if result["failure_detected"] else LOGGER.info
+                    if self.expectation_switch:
+                        log_result(
+                            "Recovery VLM episode=%s provider=%s: judgment=%s, recovery_id=%s, "
+                            "expectation=%s, evidence=%s",
+                            job["episode_index"], self.config.provider,
+                            result["failure_reason_id"], result["recovery_language_id"],
+                            result.get("expectation"),
+                            str(result["evidence"]).replace("\n", " "),
+                        )
+                    else:
+                        log_result(
+                            "Recovery VLM episode=%s provider=%s: judgment=%s, recovery_id=%s, "
+                            "evidence=%s",
+                            job["episode_index"], self.config.provider,
+                            result["failure_reason_id"], result["recovery_language_id"],
+                            str(result["evidence"]).replace("\n", " "),
+                        )
             except Exception as exc:
                 LOGGER.exception("Recovery VLM request failed; recording continues.")
-                event.update({"event": "inference_error", "error": f"{type(exc).__name__}: {exc}"})
+                event.update({
+                    "event": "completion_inference_error" if is_completion else "inference_error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
                 error_result = {
                     "ok": False,
                     "request_id": job.get("request_id"),

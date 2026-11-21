@@ -235,6 +235,10 @@ class RecordConfig:
     recovery_timeout_completion_wait_s: float = 5.0
     # Number of language changes allowed after the initial recovery plan.
     recovery_max_replans: int = 1
+    # Opt in to local-expectation VLM handoff while keeping VLAC/SAM2 authoritative.
+    recovery_expectation_switch: bool = False
+    # Completion VLM cadence for every recovery plan, including replans.
+    recovery_expectation_check_interval_s: float = 10.0
     # Automatic recovery triggers are suppressed for this duration after p
     # returns control to the original policy. Manual r remains available.
     post_return_recovery_cooldown_s: float = 10.0
@@ -371,6 +375,7 @@ class RecordConfig:
             "recovery_progress_grace_s",
             "recovery_completion_confirm_s",
             "recovery_timeout_completion_wait_s",
+            "recovery_expectation_check_interval_s",
         ):
             value = getattr(self, name)
             if not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
@@ -637,6 +642,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
             recovery_vlm_monitor = RecoveryVLMMonitor(
                 cfg.recovery_vlm,
                 task=cfg.dataset.single_task,
+                expectation_switch=cfg.recovery_expectation_switch,
             )
 
         robot.connect()
@@ -714,6 +720,8 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                         recovery_progress_grace_s=cfg.recovery_progress_grace_s,
                         recovery_timeout_completion_wait_s=cfg.recovery_timeout_completion_wait_s,
                         recovery_max_replans=cfg.recovery_max_replans,
+                        recovery_expectation_switch=cfg.recovery_expectation_switch,
+                        recovery_expectation_check_interval_s=cfg.recovery_expectation_check_interval_s,
                         post_return_recovery_cooldown_s=cfg.post_return_recovery_cooldown_s,
                         recovery_policy=recovery_policy,
                         recovery_preprocessor=recovery_preprocessor,
