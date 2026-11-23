@@ -235,6 +235,12 @@ class RecordConfig:
     recovery_timeout_completion_wait_s: float = 5.0
     # Number of language changes allowed after the initial recovery plan.
     recovery_max_replans: int = 1
+    # Label recovery success/failure manually or from detector completion state.
+    recovery_outcome_mode: str = "auto"
+    recovery_outcome_log_path: str = "./outputs/recovery_outcomes.jsonl"
+    # In manual mode, hold the arms and wait this long for y/n/u before
+    # resolving the current attempt as uncertain and continuing.
+    recovery_outcome_timeout_s: float = 10.0
     # Opt in to local-expectation VLM handoff while keeping VLAC/SAM2 authoritative.
     recovery_expectation_switch: bool = False
     # Completion VLM cadence for every recovery plan, including replans.
@@ -376,6 +382,7 @@ class RecordConfig:
             "recovery_completion_confirm_s",
             "recovery_timeout_completion_wait_s",
             "recovery_expectation_check_interval_s",
+            "recovery_outcome_timeout_s",
         ):
             value = getattr(self, name)
             if not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
@@ -386,6 +393,10 @@ class RecordConfig:
             or self.recovery_max_replans < 0
         ):
             raise ValueError("`recovery_max_replans` must be a non-negative integer.")
+        if self.recovery_outcome_mode not in {"manual", "auto"}:
+            raise ValueError("`recovery_outcome_mode` must be 'manual' or 'auto'.")
+        if not self.recovery_outcome_log_path:
+            raise ValueError("`recovery_outcome_log_path` must be non-empty.")
         if (
             not isinstance(self.post_return_recovery_cooldown_s, (int, float))
             or isinstance(self.post_return_recovery_cooldown_s, bool)
@@ -422,6 +433,21 @@ def _ensure_human_inloop_compatible_features(
         "dtype": "float32",
         "shape": (1,),
         "names": ["state"],
+    }
+    dataset_features["complementary_info.is_recoverypolicy"] = {
+        "dtype": "float32",
+        "shape": (1,),
+        "names": ["is_recoverypolicy"],
+    }
+    dataset_features["complementary_info.recovery_attempt_id"] = {
+        "dtype": "int64",
+        "shape": (1,),
+        "names": ["recovery_attempt_id"],
+    }
+    dataset_features["complementary_info.is_recovery_success"] = {
+        "dtype": "int64",
+        "shape": (1,),
+        "names": ["is_recovery_success"],
     }
     if include_recovery_language:
         dataset_features["complementary_info.recovery_language_id"] = {
@@ -675,6 +701,9 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
 
         listener, events = init_keyboard_listener(
             recovery_execution_enabled=cfg.recovery_execution_enabled,
+            recovery_outcome_labeling_enabled=(
+                cfg.recovery_execution_enabled and cfg.recovery_outcome_mode == "manual"
+            ),
             recovery_language_confirmation_enabled=(
                 cfg.recovery_execution_enabled and not cfg.recovery_language_auto_select
             ),
@@ -693,6 +722,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                 events["exit_early"] = False
                 events["episode_outcome"] = None
                 events["recovery_language_choice"] = None
+                events["recovery_outcome_choice"] = None
                 events["request_recovery"] = False
                 events["return_to_original"] = False
                 if events["stop_recording"]:
@@ -720,6 +750,9 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                         recovery_progress_grace_s=cfg.recovery_progress_grace_s,
                         recovery_timeout_completion_wait_s=cfg.recovery_timeout_completion_wait_s,
                         recovery_max_replans=cfg.recovery_max_replans,
+                        recovery_outcome_mode=cfg.recovery_outcome_mode,
+                        recovery_outcome_log_path=cfg.recovery_outcome_log_path,
+                        recovery_outcome_timeout_s=cfg.recovery_outcome_timeout_s,
                         recovery_expectation_switch=cfg.recovery_expectation_switch,
                         recovery_expectation_check_interval_s=cfg.recovery_expectation_check_interval_s,
                         post_return_recovery_cooldown_s=cfg.post_return_recovery_cooldown_s,

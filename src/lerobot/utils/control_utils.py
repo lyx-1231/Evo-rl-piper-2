@@ -80,6 +80,7 @@ class TTYKeyboardListener:
         recovery_language_labeling_enabled: bool = False,
         recovery_execution_enabled: bool = False,
         recovery_language_confirmation_enabled: bool = False,
+        recovery_outcome_labeling_enabled: bool = False,
     ):
         self.events = events
         self.intervention_toggle_key = intervention_toggle_key.lower()
@@ -88,6 +89,7 @@ class TTYKeyboardListener:
         self.recovery_language_labeling_enabled = recovery_language_labeling_enabled
         self.recovery_execution_enabled = recovery_execution_enabled
         self.recovery_language_confirmation_enabled = recovery_language_confirmation_enabled
+        self.recovery_outcome_labeling_enabled = recovery_outcome_labeling_enabled
         self._fd = sys.stdin.fileno()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -196,6 +198,11 @@ class TTYKeyboardListener:
             print(
                 f"Recovery language selected: {normalized} -> {choice[0]} / {choice[1]}"
             )
+        elif self.recovery_outcome_labeling_enabled and normalized in {"y", "n", "u"}:
+            outcome = {"y": 1, "n": 0, "u": -1}[normalized]
+            outcome_name = {1: "success", 0: "failure", -1: "uncertain"}[outcome]
+            self.events["recovery_outcome_choice"] = outcome
+            print(f"Recovery outcome selected: {outcome_name} ({outcome})")
         elif self.episode_success_key and normalized == self.episode_success_key:
             print(f"'{self.episode_success_key}' key pressed. Marking episode as success and exiting loop...")
             self.events["episode_outcome"] = EPISODE_SUCCESS
@@ -264,6 +271,7 @@ def init_keyboard_listener(
     recovery_language_labeling_enabled: bool = False,
     recovery_execution_enabled: bool = False,
     recovery_language_confirmation_enabled: bool = False,
+    recovery_outcome_labeling_enabled: bool = False,
 ):
     """
     Initializes a non-blocking keyboard listener for real-time user interaction.
@@ -290,6 +298,7 @@ def init_keyboard_listener(
     events["return_to_original"] = False
     events["episode_outcome"] = None
     events["recovery_language_choice"] = None
+    events["recovery_outcome_choice"] = None
 
     listener = None
     if not is_headless():
@@ -345,6 +354,16 @@ def init_keyboard_listener(
                         f"{choice[0]} / {choice[1]}"
                     )
                 elif (
+                    recovery_outcome_labeling_enabled
+                    and hasattr(key, "char")
+                    and key.char
+                    and key.char.lower() in {"y", "n", "u"}
+                ):
+                    outcome = {"y": 1, "n": 0, "u": -1}[key.char.lower()]
+                    outcome_name = {1: "success", 0: "failure", -1: "uncertain"}[outcome]
+                    print(f"Recovery outcome selected: {outcome_name} ({outcome})")
+                    events["recovery_outcome_choice"] = outcome
+                elif (
                     episode_success_key
                     and hasattr(key, "char")
                     and key.char
@@ -378,6 +397,7 @@ def init_keyboard_listener(
             recovery_language_labeling_enabled=recovery_language_labeling_enabled,
             recovery_execution_enabled=recovery_execution_enabled,
             recovery_language_confirmation_enabled=recovery_language_confirmation_enabled,
+            recovery_outcome_labeling_enabled=recovery_outcome_labeling_enabled,
         )
         listener.start()
         logging.warning(

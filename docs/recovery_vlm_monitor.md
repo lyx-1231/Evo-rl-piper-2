@@ -102,6 +102,72 @@ Recovery 录制参数增加：
 
 Completion VLM 与 Intervention VLM 使用不同的 `prompt_mode` 和 JSON schema，避免将失败诊断 prompt 混用于恢复完成判断。
 
+## Recovery 来源、attempt 与 outcome
+
+新录制数据将来源和质量分开记录：
+
+- `complementary_info.is_intervention=1`：仅表示按 `i` 后的人工 teleop 接管。
+- `complementary_info.is_recoverypolicy=1`：仅表示当前帧实际由恢复策略输出动作；恢复分析、replan 等待和姿态保持均为 0。
+- `complementary_info.recovery_attempt_id`：当前 episode 内恢复策略 attempt 编号；非恢复动作帧为 0。
+- `complementary_info.is_recovery_success`：1=成功，0=失败，-1=不确定或尚未标注。
+
+`--recovery_outcome_mode=auto` 使用以下结果：
+
+- VLAC/SAM2 或 Completion VLM 明确完成：success；
+- attempt 超时后 replan、达到最大 replan 后返回、恢复推理失败：failure；
+- 操作员按 `p`/`i` 中止、episode 结束时仍未确认：uncertain。
+
+`--recovery_outcome_mode=manual` 在 attempt 结束时暂停后续 replan/返回动作，
+保持双臂姿态，并提示：
+
+```text
+y = success
+n = failure
+u = uncertain
+```
+
+等待时间由参数控制，默认 10 秒：
+
+```bash
+--recovery_outcome_timeout_s=10
+```
+
+等待期间 `i`、`p`、`r` 均不会跳过标注。按键只作用于当前显示的
+attempt；标注完成或超时（超时记 `uncertain`）后，才继续原本的返回
+原始策略或 replan 流程。因此同一时刻最多只有一个待标注 attempt。
+进入等待时，系统会重新读取 follower 和 leader 的当前关节位置作为
+hold target，不使用恢复开始时缓存的旧姿态。
+如果 episode 在超时前结束，attempt 保持 `is_recovery_success=-1`。
+每次 attempt 的边界和结果另写入：
+
+```bash
+--recovery_outcome_log_path=./outputs/recovery_outcomes.jsonl
+```
+
+恢复策略运行期间按 `i` 会立即：
+
+1. 结束当前恢复策略动作；
+2. 保留 attempt 并提示 `y/n/u`；
+3. 同时进入 teleop 人工接管，机械臂不会先返回原始策略或零位；
+4. 标注完成后继续人工接管；再按 `i` 才结束人工接管并恢复原始策略。
+
+采集完成后执行：
+
+```bash
+python scripts/finalize_recovery_intervention_labels.py \
+  --dataset ./datas/eval_kettle_recovery_example
+```
+
+后处理生成最终训练 mask：
+
+```text
+final is_intervention =
+    manual human intervention
+    OR (is_recoverypolicy AND is_recovery_success == 1)
+```
+
+因此人工接管和成功恢复被强制为 ACP Positive；失败恢复为 0，不确定恢复保持 0 且可后续排除或降权。脚本会同步更新全局及 episode 级 intervention stats，并运行完整数据集校验。
+
 ## 三类诊断规则
 
 提示词要求沿整个时间序列追踪水壶的位置、桌面支撑、姿态，以及水壶与夹爪、绿色盘子的关系，尤其检查水壶是否随着夹爪一起抬升。

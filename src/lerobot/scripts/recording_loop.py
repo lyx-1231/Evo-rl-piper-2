@@ -114,6 +114,9 @@ def record_loop(
     recovery_progress_grace_s: float = 3.0,
     recovery_timeout_completion_wait_s: float = 5.0,
     recovery_max_replans: int = 1,
+    recovery_outcome_mode: str = "auto",
+    recovery_outcome_log_path: str = "./outputs/recovery_outcomes.jsonl",
+    recovery_outcome_timeout_s: float = 10.0,
     recovery_expectation_switch: bool = False,
     recovery_expectation_check_interval_s: float = 10.0,
     post_return_recovery_cooldown_s: float = 10.0,
@@ -146,6 +149,7 @@ def record_loop(
         ("recovery_progress_grace_s", recovery_progress_grace_s),
         ("recovery_timeout_completion_wait_s", recovery_timeout_completion_wait_s),
         ("recovery_expectation_check_interval_s", recovery_expectation_check_interval_s),
+        ("recovery_outcome_timeout_s", recovery_outcome_timeout_s),
     ):
         if not np.isfinite(value) or value <= 0:
             raise ValueError(f"{name} must be positive and finite.")
@@ -155,6 +159,10 @@ def record_loop(
         or recovery_max_replans < 0
     ):
         raise ValueError("recovery_max_replans must be a non-negative integer.")
+    if recovery_outcome_mode not in {"manual", "auto"}:
+        raise ValueError("recovery_outcome_mode must be 'manual' or 'auto'.")
+    if not recovery_outcome_log_path:
+        raise ValueError("recovery_outcome_log_path must be non-empty.")
     if not np.isfinite(post_return_recovery_cooldown_s) or post_return_recovery_cooldown_s < 0:
         raise ValueError("post_return_recovery_cooldown_s must be non-negative and finite.")
 
@@ -231,6 +239,11 @@ def record_loop(
     recovery_evidence: list[dict[str, Any]] = []
     recovery_human_notice_logged = False
     recovery_replan_count = 0
+    recovery_attempt_sequence = 0
+    active_recovery_attempt: dict[str, Any] | None = None
+    pending_recovery_outcome: dict[str, Any] | None = None
+    pending_recovery_outcome_started_t: float | None = None
+    pending_recovery_followup: dict[str, Any] | None = None
     replan_request_id: int | None = None
     replan_request_started_t: float | None = None
     pending_replan_label: dict[str, Any] | None = None
@@ -246,6 +259,7 @@ def record_loop(
     control_mode = "original_running"
     held_follower_action: RobotAction | None = None
     held_leader_action: RobotAction | None = None
+    recovery_hold_refresh_pending = False
     recovery_task: str | None = None
     recovery_request_id: int | None = None
     recovery_request_started_t: float | None = None
@@ -499,6 +513,121 @@ def record_loop(
                 label.get("recovery_language"),
             )
 
+    def write_recovery_outcome_log(
+        attempt: dict[str, Any],
+        *,
+        outcome: int | None,
+        outcome_source: str,
+        reason: str,
+    ) -> None:
+        payload = {
+            "event": "recovery_attempt_outcome",
+            "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "episode_index": (
+                int(dataset.episode_buffer.get("episode_index", -1))
+                if dataset is not None and isinstance(dataset.episode_buffer, dict)
+                else None
+            ),
+            "recovery_attempt_id": attempt["attempt_id"],
+            "recovery_language_id": attempt.get("recovery_language_id"),
+            "start_frame": attempt.get("start_frame"),
+            "end_frame": attempt.get("end_frame"),
+            "outcome": outcome,
+            "outcome_source": outcome_source,
+            "reason": reason,
+            "attempt_end_reason": attempt.get("end_reason"),
+        }
+        path = Path(recovery_outcome_log_path).expanduser()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            stream.flush()
+
+    def apply_recovery_attempt_outcome(attempt: dict[str, Any], outcome: int) -> None:
+        start_frame = attempt.get("start_frame")
+        end_frame = attempt.get("end_frame")
+        if (
+            dataset is None
+            or dataset.episode_buffer is None
+            or start_frame is None
+            or end_frame is None
+            or "complementary_info.is_recovery_success" not in dataset.features
+        ):
+            return
+        for frame_index in range(int(start_frame), int(end_frame)):
+            dataset.episode_buffer["complementary_info.is_recovery_success"][frame_index] = np.array(
+                [outcome], dtype=np.int64
+            )
+
+    def finalize_active_recovery_attempt(
+        outcome: int,
+        *,
+        reason: str,
+        outcome_source: str,
+        followup: dict[str, Any] | None = None,
+    ) -> bool:
+        nonlocal active_recovery_attempt, control_mode, recovery_hold_refresh_pending
+        nonlocal pending_recovery_outcome, pending_recovery_outcome_started_t
+        nonlocal pending_recovery_followup
+        attempt = active_recovery_attempt
+        if attempt is None:
+            return False
+        active_recovery_attempt = None
+        if attempt.get("start_frame") is None or attempt.get("end_frame") is None:
+            return False
+
+        if recovery_outcome_mode == "manual":
+            if pending_recovery_outcome is not None:
+                logging.error(
+                    "Refusing to queue recovery attempt %s: attempt %s is still awaiting an outcome label.",
+                    attempt["attempt_id"],
+                    pending_recovery_outcome["attempt_id"],
+                )
+                return True
+            attempt["outcome"] = None
+            attempt["end_reason"] = reason
+            pending_recovery_outcome = attempt
+            pending_recovery_outcome_started_t = time.monotonic()
+            pending_recovery_followup = followup
+            control_mode = "recovery_outcome_wait"
+            # A recovery attempt updates the follower continuously. Reuse of the
+            # pose captured when recovery started would pull the arms back to an
+            # old target, so the next hold send must use the current observation.
+            recovery_hold_refresh_pending = True
+            events["recovery_outcome_choice"] = None
+            write_recovery_outcome_log(
+                attempt,
+                outcome=None,
+                outcome_source="manual_pending",
+                reason=reason,
+            )
+            logging.warning(
+                "Recovery attempt %s ended and arms are holding. "
+                "Press y=success, n=failure, or u=uncertain within %.1fs.",
+                attempt["attempt_id"],
+                recovery_outcome_timeout_s,
+            )
+            return True
+
+        attempt["outcome"] = outcome
+        apply_recovery_attempt_outcome(attempt, outcome)
+        write_recovery_outcome_log(
+            attempt,
+            outcome=outcome,
+            outcome_source=outcome_source,
+            reason=reason,
+        )
+        logging.info(
+            "Recovery attempt %s outcome=%s source=%s reason=%s frames=[%s,%s)",
+            attempt["attempt_id"],
+            outcome,
+            outcome_source,
+            reason,
+            attempt["start_frame"],
+            attempt["end_frame"],
+        )
+        return False
+
     def start_recovery_policy(
         label: dict[str, Any] | None,
         *,
@@ -515,8 +644,16 @@ def record_loop(
         nonlocal recovery_completion_latched
         nonlocal recovery_completion_wait_started_t, recovery_evidence, recovery_human_notice_logged
         nonlocal recovery_retry_from_human_required
+        nonlocal active_recovery_attempt, recovery_attempt_sequence
         nonlocal expectation_request_id, expectation_request_started_t, expectation_next_check_t
         nonlocal recovery_expectation_id
+        if active_recovery_attempt is not None:
+            if finalize_active_recovery_attempt(
+                -1,
+                reason="new_recovery_attempt_started",
+                outcome_source="auto",
+            ):
+                return
         expectation_definition = None
         if (
             recovery_expectation_switch
@@ -572,6 +709,13 @@ def record_loop(
         recovery_replan_count = recovery_replan_count + 1 if is_replan else 0
         recovery_completion_latched = False
         recovery_retry_from_human_required = False
+        recovery_attempt_sequence += 1
+        active_recovery_attempt = {
+            "attempt_id": recovery_attempt_sequence,
+            "recovery_language_id": label["recovery_language_id"] if label is not None else None,
+            "start_frame": None,
+            "end_frame": None,
+        }
         expectation_request_id = None
         expectation_request_started_t = None
         expectation_next_check_t = None
@@ -701,6 +845,69 @@ def record_loop(
                 is_replan=True,
                 recovery_task_override=single_task,
             )
+
+    def resolve_pending_recovery_outcome(
+        observation: RobotObservation,
+        outcome: int,
+        *,
+        outcome_source: str,
+        reason: str,
+    ) -> None:
+        nonlocal pending_recovery_outcome, pending_recovery_outcome_started_t
+        nonlocal pending_recovery_followup, control_mode
+        nonlocal hold_pose_this_loop, returned_to_original_this_loop
+        attempt = pending_recovery_outcome
+        if attempt is None:
+            return
+        followup = pending_recovery_followup
+        pending_recovery_outcome = None
+        pending_recovery_outcome_started_t = None
+        pending_recovery_followup = None
+
+        attempt["outcome"] = outcome
+        apply_recovery_attempt_outcome(attempt, outcome)
+        write_recovery_outcome_log(
+            attempt,
+            outcome=outcome,
+            outcome_source=outcome_source,
+            reason=reason,
+        )
+        outcome_name = {1: "success", 0: "failure", -1: "uncertain"}[outcome]
+        logging.info(
+            "Recovery attempt %s -> %s (%s), source=%s.",
+            attempt["attempt_id"],
+            outcome_name,
+            outcome,
+            outcome_source,
+        )
+
+        followup = followup or {"kind": "completed_hold"}
+        kind = followup.get("kind")
+        if kind in {"return_original", "return_or_hold"}:
+            capture_hold_pose(observation)
+            send_held_pose(observation)
+            hold_pose_this_loop = True
+            should_return = bool(followup.get("return_to_original", True))
+            if should_return:
+                returned_to_original_this_loop = return_to_original(
+                    manual=bool(followup.get("manual", False))
+                )
+            else:
+                control_mode = "recovery_completed_hold"
+                logging.warning("恢复策略已停止并保持当前姿态。按 p 切换回原始策略。")
+        elif kind == "recovery_replanning":
+            control_mode = "recovery_running"
+            begin_recovery_replanning(
+                observation=observation,
+                trigger_events=list(followup.get("trigger_events", [])),
+                reason=str(followup.get("reason", "recovery attempt outcome resolved")),
+            )
+        elif kind in {"human_required", "human_required_running"}:
+            control_mode = kind
+        elif kind == "keep_manual_takeover":
+            control_mode = "recovery_manual_takeover"
+        else:
+            control_mode = "recovery_completed_hold"
 
     def log_replan_confirmation_options(label: dict[str, Any]) -> None:
         suggested_choice = recovery_label_choice(label)
@@ -889,6 +1096,59 @@ def record_loop(
             return
         teleop_arm_for_mode_switch.set_manual_control(enabled)
 
+    def begin_recovery_manual_takeover() -> None:
+        nonlocal control_mode, intervention_state, recovery_intervention_start
+        nonlocal selected_recovery_label
+        set_teleop_manual_control(True)
+        intervention_state = INTERVENTION_STATE_ACTIVE
+        if recovery_language_labeling_enabled:
+            recovery_intervention_start = (
+                int(dataset.episode_buffer["size"])
+                if dataset is not None and dataset.episode_buffer is not None
+                else 0
+            )
+            if recovery_language_labeling_source == "human":
+                selected_recovery_label = None
+                logging.warning(
+                    "Manual recovery started. Select recovery language: "
+                    "1=GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE, "
+                    "2=UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE, "
+                    "3=REGRASP_KETTLE_AND_CENTER_ON_PLATE."
+                )
+            elif selected_recovery_label is None and recovery_vlm_monitor is not None:
+                selected_recovery_label = recovery_vlm_monitor.get_latest_recovery_label()
+            log_recovery_label(selected_recovery_label, prefix="Intervention started.")
+        control_mode = "recovery_manual_takeover"
+        logging.info(
+            "Recovery interrupted by 'i': recovery attempt stopped and teleop intervention is active."
+        )
+
+    def release_recovery_manual_takeover() -> bool:
+        nonlocal intervention_state, recovery_intervention_start
+        nonlocal selected_recovery_label, control_mode
+        if recovery_language_labeling_enabled:
+            current_end_frame = (
+                int(dataset.episode_buffer["size"])
+                if dataset is not None and dataset.episode_buffer is not None
+                else 0
+            )
+            log_recovery_label(selected_recovery_label, prefix="Intervention ended.")
+            finalize_recovery_intervention(
+                current_end_frame,
+                status="labeled" if selected_recovery_label is not None else "unlabeled",
+            )
+        events["recovery_language_choice"] = None
+        set_teleop_manual_control(False)
+        intervention_state = INTERVENTION_STATE_RELEASE
+        logging.info("Intervention release requested (S2): returning control to the original policy.")
+        restored = return_to_original()
+        if not restored:
+            logging.error(
+                "Could not restore the original policy after manual recovery takeover; "
+                "both arms remain in the safe hold mode."
+            )
+        return restored
+
     if policy is None:
         # During reset/teleop-only loops keep leader backdrivable for manual dragging.
         set_teleop_manual_control(True)
@@ -1004,11 +1264,53 @@ def record_loop(
         if recovery_execution_enabled:
             events["return_to_original"] = False
 
+        if control_mode == "recovery_outcome_wait":
+            blocked_actions = []
+            if events.get("toggle_intervention", False):
+                events["toggle_intervention"] = False
+                blocked_actions.append("i")
+            if return_requested:
+                return_requested = False
+                blocked_actions.append("p")
+            if manual_recovery_requested:
+                manual_recovery_requested = False
+                events["request_recovery"] = False
+                blocked_actions.append("r")
+            if blocked_actions:
+                attempt_id = (
+                    pending_recovery_outcome["attempt_id"]
+                    if pending_recovery_outcome is not None
+                    else "?"
+                )
+                logging.warning(
+                    "Recovery attempt %s is awaiting y/n/u; ignored %s until its outcome is recorded.",
+                    attempt_id,
+                    "/".join(blocked_actions),
+                )
+
+        if control_mode == "recovery_manual_takeover" and events.get(
+            "toggle_intervention", False
+        ):
+            events["toggle_intervention"] = False
+            if pending_recovery_outcome is not None:
+                logging.warning(
+                    "Finish labeling recovery attempt %s with y/n/u before leaving manual takeover.",
+                    pending_recovery_outcome["attempt_id"],
+                )
+            else:
+                release_recovery_manual_takeover()
+
         if events.get("toggle_intervention", False):
             events["toggle_intervention"] = False
             if intervention_enabled and recovery_execution_enabled and control_mode != "original_running":
-                return_to_original()
-            if intervention_enabled and control_mode == "original_running":
+                finalize_active_recovery_attempt(
+                    -1,
+                    reason="manual_takeover",
+                    outcome_source="manual_abort",
+                    followup={"kind": "keep_manual_takeover"},
+                )
+                begin_recovery_manual_takeover()
+            elif intervention_enabled and control_mode == "original_running":
                 if intervention_state == INTERVENTION_STATE_POLICY:
                     set_teleop_manual_control(True)
                     intervention_state = INTERVENTION_STATE_ACTIVE
@@ -1093,21 +1395,66 @@ def record_loop(
         # Get robot observation
         obs = robot.get_observation()
 
+        if control_mode in {"recovery_outcome_wait", "recovery_manual_takeover"}:
+            manual_outcome_choice = events.get("recovery_outcome_choice")
+            if manual_outcome_choice is not None:
+                events["recovery_outcome_choice"] = None
+                resolve_pending_recovery_outcome(
+                    obs,
+                    int(manual_outcome_choice),
+                    outcome_source="manual",
+                    reason="manual keyboard label",
+                )
+            elif (
+                pending_recovery_outcome_started_t is not None
+                and time.monotonic() - pending_recovery_outcome_started_t
+                >= recovery_outcome_timeout_s
+            ):
+                resolve_pending_recovery_outcome(
+                    obs,
+                    -1,
+                    outcome_source="timeout_uncertain",
+                    reason=f"manual outcome timeout after {recovery_outcome_timeout_s:.1f}s",
+                )
+        elif events.get("recovery_outcome_choice") is not None:
+            events["recovery_outcome_choice"] = None
+            logging.warning(
+                "Recovery outcome key ignored: the current recovery attempt action has not ended."
+            )
+
         if return_requested:
-            if control_mode in {
+            if control_mode == "recovery_manual_takeover":
+                if pending_recovery_outcome is not None:
+                    logging.warning(
+                        "Finish labeling recovery attempt %s with y/n/u before returning "
+                        "to the original policy.",
+                        pending_recovery_outcome["attempt_id"],
+                    )
+                else:
+                    release_recovery_manual_takeover()
+                return_requested = False
+            elif control_mode in {
                 "recovery_analyzing",
                 "recovery_running",
                 "recovery_replanning",
                 "recovery_replan_awaiting_confirmation",
+                "recovery_outcome_wait",
                 "recovery_completed_hold",
                 "human_required",
                 "human_required_running",
             }:
                 logging.info("Manual return requested by 'p'; holding current pose before restoring original policy.")
-                capture_hold_pose(obs)
-                send_held_pose(obs)
-                returned_to_original_this_loop = return_to_original(manual=True)
-                hold_pose_this_loop = True
+                waiting_for_outcome = finalize_active_recovery_attempt(
+                    -1,
+                    reason="manual_return",
+                    outcome_source="manual_abort",
+                    followup={"kind": "return_original", "manual": True},
+                )
+                if not waiting_for_outcome:
+                    capture_hold_pose(obs)
+                    send_held_pose(obs)
+                    returned_to_original_this_loop = return_to_original(manual=True)
+                    hold_pose_this_loop = True
             else:
                 logging.info("'p' ignored because recovery strategy is not active.")
 
@@ -1172,6 +1519,18 @@ def record_loop(
                     "episode 的 success/fail 标记和是否结束仍由人工通过 s/f 决定。",
                     float(completion.get("confirm_s", 0.0)),
                 )
+                should_return_on_completion = bool(
+                    recovery_expectation_switch or recovery_language_auto_select
+                )
+                waiting_for_outcome = finalize_active_recovery_attempt(
+                    1,
+                    reason="vlac_sam2_completion",
+                    outcome_source="auto",
+                    followup={
+                        "kind": "return_or_hold",
+                        "return_to_original": should_return_on_completion,
+                    },
+                )
                 capture_hold_pose(obs)
                 send_held_pose(obs)
                 hold_pose_this_loop = True
@@ -1182,13 +1541,14 @@ def record_loop(
                 pending_replan_label = None
                 manual_replan_choice = None
                 events["recovery_language_choice"] = None
-                if recovery_expectation_switch or recovery_language_auto_select:
-                    returned_to_original_this_loop = return_to_original()
-                else:
-                    control_mode = "recovery_completed_hold"
-                    logging.warning(
-                        "恢复策略已停止并保持当前姿态。按 p 切换回原始策略。"
-                    )
+                if not waiting_for_outcome:
+                    if should_return_on_completion:
+                        returned_to_original_this_loop = return_to_original()
+                    else:
+                        control_mode = "recovery_completed_hold"
+                        logging.warning(
+                            "恢复策略已停止并保持当前姿态。按 p 切换回原始策略。"
+                        )
 
             if (
                 recovery_expectation_switch
@@ -1228,11 +1588,18 @@ def record_loop(
                                     expected_definition["expectation"],
                                     str(result.get("evidence", "")).replace("\n", " "),
                                 )
+                                waiting_for_outcome = finalize_active_recovery_attempt(
+                                    1,
+                                    reason="completion_vlm_expectation",
+                                    outcome_source="auto",
+                                    followup={"kind": "return_original"},
+                                )
                                 recovery_completion_latched = True
                                 capture_hold_pose(obs)
                                 send_held_pose(obs)
                                 hold_pose_this_loop = True
-                                returned_to_original_this_loop = return_to_original()
+                                if not waiting_for_outcome:
+                                    returned_to_original_this_loop = return_to_original()
                             else:
                                 logging.info(
                                     "Completion VLM 满足 expectation=%s，但 SAM2 尚未确认水壶放准；"
@@ -1440,6 +1807,12 @@ def record_loop(
                             if not recovery_human_notice_logged:
                                 recovery_human_notice_logged = True
                                 if recovery_expectation_switch:
+                                    waiting_for_outcome = finalize_active_recovery_attempt(
+                                        0,
+                                        reason="max_replans_exhausted",
+                                        outcome_source="auto",
+                                        followup={"kind": "return_original"},
+                                    )
                                     logging.error(
                                         "恢复方案已切换 %d 次，Completion VLM 仍未确认 "
                                         "expectation=%s（%s）。需要人工干预，即将回到原始策略。",
@@ -1447,12 +1820,20 @@ def record_loop(
                                         recovery_expectation_id,
                                         reason,
                                     )
-                                    capture_hold_pose(obs)
-                                    send_held_pose(obs)
-                                    hold_pose_this_loop = True
-                                    returned_to_original_this_loop = return_to_original()
+                                    if not waiting_for_outcome:
+                                        capture_hold_pose(obs)
+                                        send_held_pose(obs)
+                                        hold_pose_this_loop = True
+                                        returned_to_original_this_loop = return_to_original()
                                 else:
-                                    control_mode = "human_required_running"
+                                    waiting_for_outcome = finalize_active_recovery_attempt(
+                                        0,
+                                        reason="max_replans_exhausted",
+                                        outcome_source="auto",
+                                        followup={"kind": "human_required_running"},
+                                    )
+                                    if not waiting_for_outcome:
+                                        control_mode = "human_required_running"
                                     logging.error(
                                         "恢复方案已切换 %d 次且完成等待期结束（%s）。"
                                         "需要人工接管，但当前恢复策略继续执行；按 p 返回原始策略。",
@@ -1475,11 +1856,22 @@ def record_loop(
                                     "timestamp": now,
                                 },
                             ]
-                            begin_recovery_replanning(
-                                observation=obs,
-                                trigger_events=trigger_events,
-                                reason=reason,
+                            waiting_for_outcome = finalize_active_recovery_attempt(
+                                0,
+                                reason="recovery_attempt_timeout",
+                                outcome_source="auto",
+                                followup={
+                                    "kind": "recovery_replanning",
+                                    "trigger_events": trigger_events,
+                                    "reason": reason,
+                                },
                             )
+                            if not waiting_for_outcome:
+                                begin_recovery_replanning(
+                                    observation=obs,
+                                    trigger_events=trigger_events,
+                                    reason=reason,
+                                )
 
         # Resolve a previously displayed 1/2/3 choice before processing r, so
         # selecting a language and pressing r in the same loop can switch.
@@ -1800,6 +2192,12 @@ def record_loop(
                 # A recovery inference failure must not escape the recording loop
                 # and leave the arms at an uncontrolled last command. Freeze at a
                 # fresh measured pose and require p/manual takeover.
+                waiting_for_outcome = finalize_active_recovery_attempt(
+                    0,
+                    reason="recovery_inference_failed",
+                    outcome_source="auto",
+                    followup={"kind": "human_required"},
+                )
                 try:
                     latest_observation = robot.get_observation()
                     capture_hold_pose(latest_observation)
@@ -1808,7 +2206,8 @@ def record_loop(
                         "Could not refresh the measured pose after recovery inference failed; "
                         "falling back to the last captured hold target."
                     )
-                control_mode = "human_required"
+                if not waiting_for_outcome:
+                    control_mode = "human_required"
                 act_processed_policy = None
                 logging.exception("Recovery policy inference failed; holding both arms. Press p to return.")
 
@@ -1820,6 +2219,7 @@ def record_loop(
                 "recovery_running",
                 "recovery_replanning",
                 "recovery_replan_awaiting_confirmation",
+                "recovery_outcome_wait",
                 "recovery_completed_hold",
                 "human_required",
                 "human_required_running",
@@ -1837,7 +2237,8 @@ def record_loop(
                 act_processed_policy = None
 
         if isinstance(teleop, Teleoperator) and (
-            not recovery_execution_enabled or control_mode == "original_running"
+            not recovery_execution_enabled
+            or control_mode in {"original_running", "recovery_manual_takeover"}
         ):
             act = run_with_connection_retry("teleop.get_action", teleop.get_action)
 
@@ -1845,7 +2246,8 @@ def record_loop(
             act_processed_teleop = teleop_action_processor((act, obs))
 
         elif isinstance(teleop, list) and (
-            not recovery_execution_enabled or control_mode == "original_running"
+            not recovery_execution_enabled
+            or control_mode in {"original_running", "recovery_manual_takeover"}
         ):
             arm_action = run_with_connection_retry("teleop_arm.get_action", teleop_arm.get_action)
             arm_action = {f"arm_{k}": v for k, v in arm_action.items()}
@@ -1879,18 +2281,20 @@ def record_loop(
                 "recovery_analyzing",
                 "recovery_replanning",
                 "recovery_replan_awaiting_confirmation",
+                "recovery_outcome_wait",
                 "recovery_completed_hold",
                 "human_required",
             }
             or hold_pose_this_loop
         )
         if hold_pose:
-            is_intervention = 1.0
-            if held_follower_action is None:
+            if recovery_hold_refresh_pending:
+                capture_hold_pose(obs)
+                recovery_hold_refresh_pending = False
+            elif held_follower_action is None:
                 capture_hold_pose(obs)
             action_values = held_follower_action
         elif control_mode in {"recovery_running", "human_required_running"}:
-            is_intervention = 1.0
             if act_processed_policy is not None:
                 action_values = act_processed_policy
             else:
@@ -1935,6 +2339,14 @@ def record_loop(
         # so action actually sent is saved in the dataset. action = postprocessor.process(action)
         # TODO(steven, pepijn, adil): we should use a pipeline step to clip the action, so the sent action is the action that we input to the robot.
         selected_from_policy = act_processed_policy is not None and action_values is act_processed_policy
+        recovery_policy_action_active = (
+            recovery_execution_enabled
+            and dataset is not None
+            and isinstance(dataset.episode_buffer, dict)
+            and control_mode in {"recovery_running", "human_required_running"}
+            and selected_from_policy
+            and not hold_pose
+        )
         sync_policy_action = selected_from_policy and control_mode in {
             "original_running",
             "recovery_running",
@@ -1979,8 +2391,45 @@ def record_loop(
                 ),
             }
 
+            recorded_frame_index = (
+                int(dataset.episode_buffer.get("size", 0))
+                if isinstance(dataset.episode_buffer, dict)
+                else 0
+            )
+            if recovery_policy_action_active:
+                if active_recovery_attempt is None:
+                    recovery_attempt_sequence += 1
+                    active_recovery_attempt = {
+                        "attempt_id": recovery_attempt_sequence,
+                        "recovery_language_id": (
+                            selected_recovery_label.get("recovery_language_id")
+                            if selected_recovery_label is not None
+                            else None
+                        ),
+                        "start_frame": None,
+                        "end_frame": None,
+                    }
+                if active_recovery_attempt["start_frame"] is None:
+                    active_recovery_attempt["start_frame"] = recorded_frame_index
+                active_recovery_attempt["end_frame"] = recorded_frame_index + 1
+
             if "complementary_info.is_intervention" in dataset.features:
                 frame["complementary_info.is_intervention"] = np.array([is_intervention], dtype=np.float32)
+            if "complementary_info.is_recoverypolicy" in dataset.features:
+                frame["complementary_info.is_recoverypolicy"] = np.array(
+                    [1.0 if recovery_policy_action_active else 0.0], dtype=np.float32
+                )
+            if "complementary_info.recovery_attempt_id" in dataset.features:
+                frame["complementary_info.recovery_attempt_id"] = np.array(
+                    [
+                        active_recovery_attempt["attempt_id"]
+                        if recovery_policy_action_active and active_recovery_attempt is not None
+                        else 0
+                    ],
+                    dtype=np.int64,
+                )
+            if "complementary_info.is_recovery_success" in dataset.features:
+                frame["complementary_info.is_recovery_success"] = np.array([-1], dtype=np.int64)
             if "complementary_info.state" in dataset.features:
                 frame["complementary_info.state"] = np.array(
                     [
@@ -1990,6 +2439,7 @@ def record_loop(
                             "recovery_running",
                             "recovery_replanning",
                             "recovery_replan_awaiting_confirmation",
+                            "recovery_outcome_wait",
                             "recovery_completed_hold",
                             "human_required",
                             "human_required_running",
@@ -2032,6 +2482,18 @@ def record_loop(
         precise_sleep(max(1 / fps - dt_s, 0.0))
 
         timestamp = time.perf_counter() - start_episode_t
+
+    finalize_active_recovery_attempt(
+        -1,
+        reason="episode_ended",
+        outcome_source="auto",
+    )
+    if pending_recovery_outcome is not None:
+        logging.warning(
+            "Recovery attempt %s remains pending at episode end; "
+            "it will stay is_recovery_success=-1.",
+            pending_recovery_outcome["attempt_id"],
+        )
 
     if recovery_intervention_start is not None:
         end_frame = (
