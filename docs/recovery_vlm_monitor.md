@@ -102,6 +102,27 @@ Recovery 录制参数增加：
 
 Completion VLM 与 Intervention VLM 使用不同的 `prompt_mode` 和 JSON schema，避免将失败诊断 prompt 混用于恢复完成判断。
 
+## 双策略 CUDA 常驻
+
+原始策略和恢复策略在录制启动时分别加载到自身的 `device`：
+
+```bash
+--policy.device=cuda
+--recovery_policy.device=cuda
+```
+
+录制过程中切换策略只重置 policy/processor 的运行时状态和 ACP 推理缓存，
+不会把模型权重移动到 CPU，也不会调用 `torch.cuda.empty_cache()`。
+因此两个策略在整个录制会话中始终驻留在 CUDA。
+
+该模式需要更多显存。启动日志会打印：
+
+```text
+Policy residency: original=cuda, recovery=cuda; both remain resident during rollout.
+```
+
+如果任一策略配置为 CPU，程序会继续运行，但会打印显存驻留警告。
+
 ## Recovery 来源、attempt 与 outcome
 
 新录制数据将来源和质量分开记录：

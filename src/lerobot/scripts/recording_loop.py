@@ -14,7 +14,6 @@
 
 """Core recording loop used by `lerobot_record.py`."""
 
-import gc
 import json
 import logging
 import time
@@ -270,12 +269,20 @@ def record_loop(
     recovery_policy_device = str(
         recovery_policy_device or getattr(getattr(recovery_policy, "config", None), "device", "cpu")
     )
-    resident_policy_devices: dict[int, str] = {}
-    if policy is not None:
-        resident_policy_devices[id(policy)] = original_policy_device
-    if recovery_policy is not None:
-        # Recovery checkpoints are deliberately constructed on CPU by record().
-        resident_policy_devices[id(recovery_policy)] = "cpu"
+    if recovery_execution_enabled and policy is not None and recovery_policy is not None:
+        logging.info(
+            "Policy residency: original=%s, recovery=%s; both remain resident during rollout.",
+            original_policy_device,
+            recovery_policy_device,
+        )
+        if not (
+            original_policy_device.startswith("cuda")
+            and recovery_policy_device.startswith("cuda")
+        ):
+            logging.warning(
+                "Persistent dual-policy mode is active, but at least one policy is not configured "
+                "for CUDA. Set both --policy.device=cuda and --recovery_policy.device=cuda."
+            )
 
     def reset_policy_runtime(
         active_policy: PreTrainedPolicy | None,
@@ -288,50 +295,12 @@ def record_loop(
         active_preprocessor.reset()
         active_postprocessor.reset()
 
-    def clear_cuda_cache() -> None:
-        gc.collect()
-        try:
-            import torch
-        except Exception:
-            logging.debug("PyTorch is unavailable while clearing the CUDA cache.", exc_info=True)
-            return
-
-        if not torch.cuda.is_available():
-            return
-        try:
-            torch.cuda.synchronize()
-        except Exception:
-            # Still attempt empty_cache after an asynchronous CUDA/OOM error.
-            logging.debug("CUDA synchronize failed during policy swap.", exc_info=True)
-        try:
-            torch.cuda.empty_cache()
-        except Exception:
-            logging.debug("Could not explicitly release the CUDA cache during policy swap.", exc_info=True)
-
-    def move_policy(active_policy: PreTrainedPolicy | None, target_device: str) -> bool:
-        if active_policy is None:
-            return False
-        if resident_policy_devices.get(id(active_policy)) == target_device:
-            config = getattr(active_policy, "config", None)
-            if config is not None:
-                config.device = target_device
-            return False
-        config = getattr(active_policy, "config", None)
-        active_policy.to(target_device)
-        if config is not None:
-            config.device = target_device
-        resident_policy_devices[id(active_policy)] = target_device
-        return True
-
     def activate_recovery_policy() -> None:
         nonlocal cond_policy_runtime_state, uncond_policy_runtime_state
         nonlocal recovery_cond_runtime_state, recovery_uncond_runtime_state
         reset_policy_runtime(policy, preprocessor, postprocessor)
         cond_policy_runtime_state = None
         uncond_policy_runtime_state = None
-        if move_policy(policy, "cpu"):
-            clear_cuda_cache()
-        move_policy(recovery_policy, recovery_policy_device)
         reset_policy_runtime(recovery_policy, recovery_preprocessor, recovery_postprocessor)
         if acp_inference.enable and acp_inference.use_cfg and recovery_policy is not None:
             recovery_cond_runtime_state = _capture_policy_runtime_state(recovery_policy)
@@ -346,9 +315,6 @@ def record_loop(
         reset_policy_runtime(recovery_policy, recovery_preprocessor, recovery_postprocessor)
         recovery_cond_runtime_state = None
         recovery_uncond_runtime_state = None
-        if move_policy(recovery_policy, "cpu"):
-            clear_cuda_cache()
-        move_policy(policy, original_policy_device)
         reset_policy_runtime(policy, preprocessor, postprocessor)
         if policy is not None and acp_inference.enable and acp_inference.use_cfg:
             cond_policy_runtime_state = _capture_policy_runtime_state(policy)
@@ -375,15 +341,6 @@ def record_loop(
         pending_recovery_label = None
         events["recovery_language_choice"] = None
         control_mode = "recovery_analyzing"
-        try:
-            if move_policy(policy, "cpu"):
-                clear_cuda_cache()
-        except Exception:
-            control_mode = "human_required"
-            logging.exception(
-                "Could not offload original policy while entering recovery; both arms remain held."
-            )
-            return
         recovery_request_started_t = time.monotonic()
         logging.warning(
             "Recovery analysis started (%s): 原始策略已暂停，两臂保持当前姿态；等待 %s 分析。",

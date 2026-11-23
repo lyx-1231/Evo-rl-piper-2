@@ -574,16 +574,16 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
         recovery_postprocessor = None
         recovery_device = None
         if cfg.recovery_execution_enabled:
-            # Keep only the original policy resident on the inference GPU during
-            # normal execution. PI05 checkpoints are too large to keep both
-            # policies alongside VLAC/SAM2 on a 24 GB GPU. The recovery policy
-            # is moved to the GPU only after the VLM has returned a valid label.
-            recovery_device = cfg.recovery_policy.device
-            cfg.recovery_policy.device = "cpu"
-            try:
-                recovery_policy = make_policy(cfg.recovery_policy, ds_meta=dataset.meta)
-            finally:
-                cfg.recovery_policy.device = recovery_device
+            # Keep both policies resident on their configured CUDA devices.
+            # Policy switching only resets runtime state; model weights are not
+            # copied between CPU and GPU during rollout.
+            recovery_device = (
+                cfg.recovery_policy.device
+                or cfg.policy.device
+                or "cuda"
+            )
+            cfg.recovery_policy.device = recovery_device
+            recovery_policy = make_policy(cfg.recovery_policy, ds_meta=dataset.meta)
             recovery_preprocessor, recovery_postprocessor = make_pre_post_processors(
                 policy_cfg=cfg.recovery_policy,
                 pretrained_path=cfg.recovery_policy.pretrained_path,

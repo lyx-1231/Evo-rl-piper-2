@@ -325,12 +325,12 @@ class RecordingLoopTest(unittest.TestCase):
         dataset = Mock(fps=30, features={"action": {"names": ["joint.pos"]}})
 
         policy = Mock()
-        policy.config.device = "cpu"
+        policy.config.device = "cuda:0"
         teleop = Mock()
         teleop.action_features = {"joint.pos": float}
         teleop.get_action.return_value = {"joint.pos": 0.4}
         recovery_policy = Mock()
-        recovery_policy.config.device = "cpu"
+        recovery_policy.config.device = "cuda:0"
         original_preprocessor = Mock()
         original_postprocessor = Mock()
         recovery_preprocessor = Mock()
@@ -376,6 +376,7 @@ class RecordingLoopTest(unittest.TestCase):
         with patch.object(loop, "build_dataset_frame", return_value={}), \
              patch.object(loop, "_predict_policy_action_with_acp_inference", side_effect=predict), \
              patch.object(loop, "make_robot_action", side_effect=lambda action, features: action), \
+             patch.object(loop, "get_safe_torch_device", return_value="cuda:0"), \
              patch.object(loop, "precise_sleep"):
             loop.record_loop(
                 robot=robot,
@@ -404,6 +405,8 @@ class RecordingLoopTest(unittest.TestCase):
         self.assertEqual(monitor.poll_result.call_count, 2)
         self.assertEqual(monitor.request_analysis.call_count, 1)
         self.assertEqual(detector.update.call_count, 2)
+        policy.to.assert_not_called()
+        recovery_policy.to.assert_not_called()
 
     def test_auto_select_disabled_keeps_original_until_selection_and_r(self):
         from lerobot.scripts import recording_loop as loop
