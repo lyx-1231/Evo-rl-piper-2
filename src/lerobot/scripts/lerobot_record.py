@@ -137,6 +137,12 @@ from lerobot.utils.recording_annotations import (
     normalize_episode_success_label,
     resolve_episode_success_label,
 )
+from lerobot.utils.task_profiles import (
+    DEFAULT_TASK_PROFILE,
+    apply_task_profile_to_placement_config,
+    apply_task_profile_to_vlac_config,
+    get_task_profile,
+)
 from lerobot.utils.utils import (
     init_logging,
     log_say,
@@ -216,6 +222,8 @@ class RecordConfig:
     teleop: TeleoperatorConfig | None = None
     # Whether to control the robot with a policy
     policy: PreTrainedConfig | None = None
+    # Task profile selecting task-specific SAM2 verifier, VLM prompts, and recovery languages.
+    task_profile: str = DEFAULT_TASK_PROFILE
     # Optional policy used after the VLM selects one of the fixed recovery languages.
     recovery_policy: PreTrainedConfig | None = None
     # Opt in to automatic/keyboard recovery execution; otherwise keep advisory-only behavior.
@@ -352,15 +360,37 @@ class RecordConfig:
                     "`intervention_toggle_key`, `episode_success_key`, and `episode_failure_key` must be distinct."
                 )
 
+        profile = get_task_profile(self.task_profile)
+        self.task_profile = profile.profile_id
+        if self.recovery_language_labeling.enable and not profile.has_recovery_vocabulary():
+            raise ValueError(
+                f"Task profile {profile.profile_id!r} has no recovery languages configured yet. "
+                f"Populate RECOVERY_LANGUAGES / RECOVERY_LANGUAGE_CHOICES in "
+                f"src/lerobot/utils/task_profiles/{profile.profile_id}.py before enabling "
+                "`recovery_language_labeling`."
+            )
+        if self.recovery_vlm.enable and not profile.has_recovery_vocabulary():
+            raise ValueError(
+                f"Task profile {profile.profile_id!r} has no recovery languages configured yet. "
+                f"Populate RECOVERY_LANGUAGES / REASON_TO_LANGUAGE in "
+                f"src/lerobot/utils/task_profiles/{profile.profile_id}.py before enabling "
+                "`recovery_vlm`."
+            )
+
         if self.recovery_language_labeling.enable and self.recovery_language_labeling.source == "human":
-            if self.intervention_toggle_key.lower() in {"1", "2", "3"}:
-                raise ValueError("`intervention_toggle_key` cannot be 1, 2, or 3 when human recovery labeling is enabled.")
+            choice_keys = profile.choice_keys
+            if self.intervention_toggle_key.lower() in choice_keys:
+                raise ValueError(
+                    f"`intervention_toggle_key` cannot be one of {sorted(choice_keys)} "
+                    "when human recovery labeling is enabled."
+                )
             if self.enable_episode_outcome_labeling and any(
-                key.lower() in {"1", "2", "3"}
+                key.lower() in choice_keys
                 for key in (self.episode_success_key, self.episode_failure_key)
             ):
                 raise ValueError(
-                    "`episode_success_key` and `episode_failure_key` cannot be 1, 2, or 3 when human recovery labeling is enabled."
+                    f"`episode_success_key` and `episode_failure_key` cannot be in {sorted(choice_keys)} "
+                    "when human recovery labeling is enabled."
                 )
 
         if self.default_episode_success is not None:
@@ -601,6 +631,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
         )
         collector_policy_id_human = cfg.collector_policy_id_human
 
+        task_profile = get_task_profile(cfg.task_profile)
         vlac_config = getattr(cfg, "vlac", None)
         robometer_config = getattr(cfg, "robometer", None)
         if (
@@ -632,7 +663,11 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
             )
             vlac_detector.start()
         elif vlac_config is not None and vlac_config.enable:
-            from lerobot.scripts.vlac_intervention_detector import VLACInterventionDetector
+            from lerobot.scripts.placement_verifier import PlacementConfig
+            from lerobot.scripts.vlac_intervention_detector import (
+                VLACInterventionConfig,
+                VLACInterventionDetector,
+            )
 
             if policy is None:
                 raise ValueError("vlac.enable=true requires a policy for rollout monitoring.")
@@ -642,6 +677,17 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
             color_mode = getattr(getattr(camera, "config", None), "color_mode", "rgb")
             if getattr(color_mode, "value", color_mode) != "rgb":
                 raise ValueError("VLAC requires the monitored camera to use color_mode=rgb.")
+            apply_task_profile_to_vlac_config(
+                vlac_config,
+                task_profile,
+                default_config=VLACInterventionConfig(),
+            )
+            if vlac_config.placement.enable:
+                apply_task_profile_to_placement_config(
+                    vlac_config.placement,
+                    task_profile,
+                    default_config=PlacementConfig(),
+                )
             vlac_detector = VLACInterventionDetector(
                 vlac_config,
                 task=cfg.dataset.single_task,
@@ -669,6 +715,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                 cfg.recovery_vlm,
                 task=cfg.dataset.single_task,
                 expectation_switch=cfg.recovery_expectation_switch,
+                task_profile=task_profile,
             )
 
         robot.connect()
@@ -714,6 +761,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                 cfg.recovery_language_labeling.enable
                 and cfg.recovery_language_labeling.source == "human"
             ),
+            task_profile=task_profile,
         )
 
         with VideoEncodingManager(dataset):
@@ -778,6 +826,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                         recovery_language_labeling_output_path=cfg.recovery_language_labeling.output_path,
                         communication_retry_timeout_s=cfg.communication_retry_timeout_s,
                         communication_retry_interval_s=cfg.communication_retry_interval_s,
+                        task_profile=task_profile,
                     )
                 finally:
                     if recovery_vlm_monitor is not None:
@@ -838,6 +887,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                         acp_inference=cfg.acp_inference,
                         communication_retry_timeout_s=cfg.communication_retry_timeout_s,
                         communication_retry_interval_s=cfg.communication_retry_interval_s,
+                        task_profile=task_profile,
                     )
 
                 if events["rerecord_episode"]:

@@ -33,8 +33,13 @@ class PlacementConfig:
     device: str = "cuda:0"
     source_query: str = "kettle"
     target_query: str = "green plate"
+    base_query: str = "white rectangular base"
     relation: str = "center_distance"
     center_distance_threshold_px: float = 12.0
+    ring_center_tolerance_px: float = 10.0
+    ring_min_depth: float = 0.20
+    ring_seat_tolerance_px: float = 8.0
+    ring_stability_px: float = 8.0
     redetect_interval_s: float = 2.0
     localization_timeout_s: float = 3.0
     dino_config: str = "grounding_dino/groundingdino/config/GroundingDINO_SwinT_OGC.py"
@@ -72,14 +77,19 @@ class PlacementConfig:
     def __post_init__(self):
         if not self.source_query.strip() or not self.target_query.strip():
             raise ValueError("Placement object queries must not be empty")
-        if self.relation not in {"center_distance", "centered_on", "inside_on"}:
-            raise ValueError("placement.relation must be center_distance")
+        if self.relation not in {"center_distance", "centered_on", "inside_on", "ring_on_peg"}:
+            raise ValueError("placement.relation must be center_distance or ring_on_peg")
+        if self.relation == "ring_on_peg" and not self.base_query.strip():
+            raise ValueError("placement.base_query must not be empty for ring_on_peg")
         for name in ("prepare_interval_s", "sample_interval_s", "confirm_s", "center_distance_threshold_px",
+                     "ring_center_tolerance_px", "ring_stability_px",
                      "redetect_interval_s", "localization_timeout_s",
                      "max_result_age_s", "startup_timeout_s", "inference_timeout_s"):
             if not math.isfinite(getattr(self, name)) or getattr(self, name) <= 0:
                 raise ValueError(f"placement.{name} must be positive and finite")
-        for name in ("adjustment_grace_s", "alert_cooldown_s"):
+        if not math.isfinite(self.ring_min_depth) or not 0.0 <= self.ring_min_depth < 1.0:
+            raise ValueError("placement.ring_min_depth must be in [0, 1)")
+        for name in ("adjustment_grace_s", "alert_cooldown_s", "ring_seat_tolerance_px"):
             if not math.isfinite(getattr(self, name)) or getattr(self, name) < 0:
                 raise ValueError(f"placement.{name} must be nonnegative and finite")
         for name in ("box_threshold", "text_threshold", "sam_min_score", "ambiguity_margin", "base_band_fraction"):
@@ -105,9 +115,21 @@ class PlacementMonitor:
         if self.triggered_at is None:
             self.triggered_at = now
             self.last_valid_at = now
-            self.state = "verifying"
+            if not (self.config.relation == "ring_on_peg" and self.state == "success"):
+                self.state = "verifying"
 
     def update(self, result):
+        if self.config.relation == "ring_on_peg":
+            timestamp = result["timestamp"]
+            if self.last_timestamp is not None and timestamp <= self.last_timestamp:
+                return "ignored"
+            if self.last_timestamp is not None and timestamp - self.last_timestamp > self.config.max_result_age_s:
+                self.history.clear()
+            self.last_timestamp = timestamp
+            while self.history and timestamp - self.history[0][0] > self.config.max_result_age_s:
+                self.history.popleft()
+            allow_failure = self.triggered_at is not None and bool(result.get("verify"))
+            return self._update_ring_on_peg(result, timestamp, allow_failure=allow_failure)
         if self.triggered_at is None or not result.get("verify"):
             return self.state
         timestamp = result["timestamp"]
@@ -145,6 +167,66 @@ class PlacementMonitor:
             self.state = "success"
         elif (confirmed and verdict == "fail"
               and timestamp - self.triggered_at >= self.config.adjustment_grace_s):
+            self.state = "fail"
+        else:
+            self.state = "verifying"
+        return self.state
+
+    def _update_ring_on_peg(self, result, timestamp, *, allow_failure: bool = True):
+        try:
+            ring_center = np.asarray(result.get("ring_center", []), dtype=float)
+        except (TypeError, ValueError):
+            ring_center = np.empty(0)
+        seated = result.get("seated")
+        pre_trigger_frame = allow_failure and self.triggered_at is not None and timestamp < self.triggered_at
+        if (
+            not result.get("valid")
+            or not isinstance(seated, bool)
+            or ring_center.shape != (2,)
+            or not np.isfinite(ring_center).all()
+            or pre_trigger_frame
+        ):
+            self.history.clear()
+            if allow_failure:
+                self.state = "reacquiring"
+                self.check_timeout(timestamp)
+            else:
+                self.state = "preparing"
+            return self.state
+        self.last_valid_at = timestamp
+        verdict = "success" if seated else "fail"
+        result["verdict"] = verdict
+        if not allow_failure and verdict != "success":
+            # Before VLAC triggers verification, SAM2 only confirms independent
+            # completion (seated + stable); it never raises placement failure.
+            self.history.clear()
+            self.state = "preparing"
+            return self.state
+        if self.history and self.history[-1][1] != verdict:
+            self.history.clear()
+        self.history.append((timestamp, verdict, (float(ring_center[0]), float(ring_center[1]))))
+        while (
+            len(self.history) > self.config.confirm_samples
+            and self.history[1][0] <= timestamp - self.config.confirm_s
+        ):
+            self.history.popleft()
+        elapsed = timestamp - self.history[0][0]
+        confirmed = len(self.history) >= self.config.confirm_samples and elapsed >= self.config.confirm_s
+        if verdict == "success":
+            xs = [entry[2][0] for entry in self.history]
+            ys = [entry[2][1] for entry in self.history]
+            motion_px = max(max(xs) - min(xs), max(ys) - min(ys))
+            result["stable_motion_px"] = float(motion_px)
+            if confirmed and motion_px <= self.config.ring_stability_px:
+                self.state = "success"
+            else:
+                self.state = "verifying" if allow_failure else "preparing"
+        elif (
+            allow_failure
+            and confirmed
+            and verdict == "fail"
+            and timestamp - self.triggered_at >= self.config.adjustment_grace_s
+        ):
             self.state = "fail"
         else:
             self.state = "verifying"
@@ -198,6 +280,8 @@ class PlacementVerifier:
         target = self.config.target_query.strip().rstrip(".")
         if str(kind).lower() == "placement_tracking_lost":
             return f"lost localization for {source} or {target}."
+        if self.config.relation == "ring_on_peg":
+            return f"{source} is not inserted and seated onto {target}."
         return f"{source} is not centered on {target}."
 
     def start(self):
@@ -219,16 +303,28 @@ class PlacementVerifier:
                 payload["debug_dir"] = str(Path(self.config.debug_dir).expanduser().resolve() / f"run-{os.getpid()}-{time.time_ns()}")
                 LOGGER.debug("Placement visual evidence: %s", payload["debug_dir"])
             self._send(payload)
+            expected_method = "ring_on_peg" if self.config.relation == "ring_on_peg" else "center_distance"
             ready = self._receive(self.config.startup_timeout_s)
             if (ready.get("type") != "ready" or ready.get("protocol_version") != 2
-                    or ready.get("decision_method") != "center_distance"):
+                    or ready.get("decision_method") != expected_method):
                 raise RuntimeError(ready.get("error", "Unsupported placement worker protocol"))
             self._thread = threading.Thread(target=self._run, name="placement-ipc", daemon=True)
             self._thread.start()
-            LOGGER.debug("Placement ready: %s -> %s, center_distance_threshold_px=%.1f; shared RGB frames only",
-                         self.config.source_query, self.config.target_query, self.config.center_distance_threshold_px)
-            if self.config.relation != "center_distance":
-                LOGGER.debug("Placement：旧 relation=%s 已由中心距离判据替代。", self.config.relation)
+            if self.config.relation == "ring_on_peg":
+                LOGGER.debug(
+                    "Placement ready (ring_on_peg): %s -> %s / %s, center_tol=%.1fpx, min_depth=%.2f, seat_tol=%.1fpx",
+                    self.config.source_query,
+                    self.config.target_query,
+                    self.config.base_query,
+                    self.config.ring_center_tolerance_px,
+                    self.config.ring_min_depth,
+                    self.config.ring_seat_tolerance_px,
+                )
+            else:
+                LOGGER.debug("Placement ready: %s -> %s, center_distance_threshold_px=%.1f; shared RGB frames only",
+                             self.config.source_query, self.config.target_query, self.config.center_distance_threshold_px)
+                if self.config.relation != "center_distance":
+                    LOGGER.debug("Placement：旧 relation=%s 已由中心距离判据替代。", self.config.relation)
         except BaseException:
             self.close()
             raise
@@ -301,23 +397,51 @@ class PlacementVerifier:
             if not 0 <= age <= self.config.max_result_age_s:
                 self.monitor.history.clear()
                 continue
-            if not result.get("verify"):
+            if not result.get("verify") and self.config.relation != "ring_on_peg":
                 continue
             previous = self.monitor.state
             state = self.monitor.update(result)
             if state == "ignored":
                 continue
             if self.config.log_results:
-                LOGGER.debug("Placement state=%s, distance_px=%s, threshold_px=%.1f, base=%s, target=%s, age=%.2fs, infer=%.2fs",
-                             state, result.get("distance_px"), self.config.center_distance_threshold_px,
-                             result.get("base_center"), result.get("target_center"), age, result.get("inference_s", 0))
+                if self.config.relation == "ring_on_peg":
+                    LOGGER.debug(
+                        "Placement (ring_on_peg) state=%s, seated=%s, dx=%s, seat_clearance=%s, motion=%s, age=%.2fs, infer=%.2fs",
+                        state,
+                        result.get("seated"),
+                        result.get("horizontal_offset"),
+                        result.get("seat_clearance"),
+                        result.get("stable_motion_px"),
+                        age,
+                        result.get("inference_s", 0),
+                    )
+                else:
+                    LOGGER.debug("Placement state=%s, distance_px=%s, threshold_px=%.1f, base=%s, target=%s, age=%.2fs, infer=%.2fs",
+                                 state, result.get("distance_px"), self.config.center_distance_threshold_px,
+                                 result.get("base_center"), result.get("target_center"), age, result.get("inference_s", 0))
             if state == "success" and previous != state:
-                LOGGER.info("Placement success：物体已放准，中心距离 %.1fpx ≤ %.1fpx。",
-                            result["distance_px"], self.config.center_distance_threshold_px)
+                if self.config.relation == "ring_on_peg":
+                    LOGGER.info(
+                        "Placement success：圆环已稳定套入柱子底座，dx=%.1fpx, seat_clearance=%.1fpx, motion=%.1fpx。",
+                        result.get("horizontal_offset", 0.0),
+                        result.get("seat_clearance", 0.0),
+                        result.get("stable_motion_px", 0.0),
+                    )
+                else:
+                    LOGGER.info("Placement success：物体已放准，中心距离 %.1fpx ≤ %.1fpx。",
+                                result["distance_px"], self.config.center_distance_threshold_px)
             elif state == "fail" and now - self._last_alert >= self.config.alert_cooldown_s:
                 self._last_alert = now
-                LOGGER.warning("需要人工干预：放置偏移超过允许范围，中心距离 %.1fpx > %.1fpx。",
-                               result["distance_px"], self.config.center_distance_threshold_px)
+                if self.config.relation == "ring_on_peg":
+                    LOGGER.warning(
+                        "需要人工干预：圆环未正确套入柱子底座（dx=%.1fpx, seat_clearance=%.1fpx, seated=%s）。",
+                        result.get("horizontal_offset", float("nan")),
+                        result.get("seat_clearance", float("nan")),
+                        result.get("seated"),
+                    )
+                else:
+                    LOGGER.warning("需要人工干预：放置偏移超过允许范围，中心距离 %.1fpx > %.1fpx。",
+                                   result["distance_px"], self.config.center_distance_threshold_px)
         if (self.monitor.check_timeout(now) == "tracking_lost"
                 and now - self._last_alert >= self.config.alert_cooldown_s):
             self._last_alert = now

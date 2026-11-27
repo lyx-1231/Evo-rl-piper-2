@@ -1,5 +1,16 @@
 #!/usr/bin/env python
-"""Plot scalar history metrics from a local offline W&B run."""
+"""Plot scalar history metrics from local offline W&B runs.
+
+Examples:
+    python scripts/plot_wandb_history.py \
+        --wandb-path outputs/train/my_run/wandb
+
+    python scripts/plot_wandb_history.py \
+        --wandb-path outputs/train/my_run/wandb \
+        --metrics train/loss train/grad_norm train/lr \
+        --smooth 5 \
+        --output outputs/train/my_run/metrics.png
+"""
 
 from __future__ import annotations
 
@@ -8,6 +19,9 @@ import math
 from pathlib import Path
 from typing import Any
 
+import matplotlib
+
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from wandb.proto.wandb_internal_pb2 import Record
@@ -15,7 +29,18 @@ from wandb.sdk.internal.datastore import DataStore
 from wandb.sdk.lib.proto_util import dict_from_proto_list
 
 
-METRIC_HINTS = ("loss", "grad", "lr", "learning_rate", "mae", "mse", "acc", "value", "reward", "success")
+METRIC_HINTS = (
+    "loss",
+    "grad",
+    "lr",
+    "learning_rate",
+    "mae",
+    "mse",
+    "acc",
+    "value",
+    "reward",
+    "success",
+)
 TECHNICAL_KEYS = {
     "_step",
     "_timestamp",
@@ -30,14 +55,25 @@ TECHNICAL_KEYS = {
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "run",
+        "--wandb-path",
         type=Path,
+        required=True,
         help="A .wandb file, a run directory, a wandb directory, or a training output directory.",
     )
     parser.add_argument(
         "--metrics",
         nargs="+",
         help="History keys to plot. By default, loss/grad/lr/value/accuracy-like metrics are selected.",
+    )
+    parser.add_argument(
+        "--all-metrics",
+        action="store_true",
+        help="Plot every scalar history metric instead of only the default metric groups.",
+    )
+    parser.add_argument(
+        "--list-metrics",
+        action="store_true",
+        help="Print all available metrics and exit without creating a plot.",
     )
     parser.add_argument(
         "--x",
@@ -106,17 +142,31 @@ def rolling_mean(values: np.ndarray, window: int) -> np.ndarray:
 
 def main() -> None:
     args = parse_args()
-    wandb_file = resolve_wandb_file(args.run)
+    if args.metrics and args.all_metrics:
+        raise ValueError("--metrics and --all-metrics cannot be used together.")
+    if args.smooth < 1:
+        raise ValueError("--smooth must be >= 1.")
+
+    wandb_file = resolve_wandb_file(args.wandb_path)
     rows = read_history(wandb_file)
     if not rows:
         raise RuntimeError(f"No history records found in: {wandb_file}")
 
     available = numeric_keys(rows)
+    if args.list_metrics:
+        print(f"Read {len(rows)} history rows from {wandb_file}")
+        print("Available numeric metrics:")
+        for key in available:
+            print(f"  {key}")
+        return
+
     if args.metrics:
         metrics = args.metrics
         missing = sorted(set(metrics) - set(available))
         if missing:
             raise ValueError(f"Unknown metrics: {missing}. Available: {available}")
+    elif args.all_metrics:
+        metrics = available
     else:
         metrics = [
             key
@@ -126,10 +176,19 @@ def main() -> None:
         if not metrics:
             metrics = available
 
+    metrics = list(dict.fromkeys(metrics))
+    if not metrics:
+        raise RuntimeError(f"No numeric metrics found in: {wandb_file}")
+
     aliases = {"step": "_step", "runtime": "_runtime", "timestamp": "_timestamp"}
     x_key = aliases.get(args.x, args.x)
     x_values = np.asarray(
-        [row.get(x_key, index + 1) for index, row in enumerate(rows)],
+        [
+            row.get(x_key, index + 1)
+            if is_number(row.get(x_key, index + 1))
+            else np.nan
+            for index, row in enumerate(rows)
+        ],
         dtype=np.float64,
     )
 
@@ -144,9 +203,14 @@ def main() -> None:
     )
 
     for axis, metric in zip(axes.flat, metrics, strict=False):
-        valid = np.asarray([is_number(row.get(metric)) for row in rows])
+        valid = np.asarray(
+            [is_number(row.get(metric)) and math.isfinite(x_values[index]) for index, row in enumerate(rows)]
+        )
         x_metric = x_values[valid]
         y_metric = np.asarray([row[metric] for row in rows], dtype=np.float64)[valid]
+        if x_metric.size == 0:
+            axis.set_visible(False)
+            continue
         if args.smooth > 1:
             y_metric = rolling_mean(y_metric, args.smooth)
             x_metric = x_metric[-len(y_metric) :]
@@ -165,6 +229,7 @@ def main() -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output, dpi=args.dpi, bbox_inches="tight")
     print(f"Read {len(rows)} history rows from {wandb_file}")
+    print("Plotted metrics: " + ", ".join(metrics))
     print(f"Saved {len(metrics)} metric curves to {output}")
 
 

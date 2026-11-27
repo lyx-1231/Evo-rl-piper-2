@@ -54,14 +54,52 @@ FALLBACK_RECOVERY_EXPECTATION = {
 }
 
 
-def recovery_expectation(recovery_language_id: str | None) -> dict[str, Any]:
+def _load_non_default_task_profile(task_profile: str):
+    """Lazily load a non-default TaskProfile without coupling kettle mode to lerobot."""
+    import sys
+    from pathlib import Path
+
+    src_root = Path(__file__).resolve().parents[1] / "src"
+    if str(src_root) not in sys.path:
+        sys.path.insert(0, str(src_root))
+    from lerobot.utils.task_profiles import get_task_profile
+
+    return get_task_profile(task_profile)
+
+
+def _get_profile_vocab(task_profile: str = "kettle_green_plate") -> dict[str, Any]:
+    if task_profile == "kettle_green_plate":
+        return {
+            "failure_reasons": FAILURE_REASONS,
+            "recovery_languages": RECOVERY_LANGUAGES,
+            "reason_to_language": REASON_TO_LANGUAGE,
+            "recovery_expectations": RECOVERY_EXPECTATIONS,
+            "fallback_expectation": FALLBACK_RECOVERY_EXPECTATION,
+        }
+    profile = _load_non_default_task_profile(task_profile)
+    return {
+        "failure_reasons": profile.failure_reasons,
+        "recovery_languages": profile.recovery_languages,
+        "reason_to_language": profile.reason_to_language,
+        "recovery_expectations": profile.recovery_expectations,
+        "fallback_expectation": profile.fallback_expectation,
+    }
+
+
+def recovery_expectation(
+    recovery_language_id: str | None,
+    *,
+    task_profile: str = "kettle_green_plate",
+) -> dict[str, Any]:
     """Return the canonical local handoff expectation for a recovery language."""
-    if recovery_language_id in RECOVERY_EXPECTATIONS:
-        return dict(RECOVERY_EXPECTATIONS[recovery_language_id])
-    return dict(FALLBACK_RECOVERY_EXPECTATION)
+    vocab = _get_profile_vocab(task_profile)
+    if recovery_language_id in vocab["recovery_expectations"]:
+        return dict(vocab["recovery_expectations"][recovery_language_id])
+    return dict(vocab["fallback_expectation"])
 
 
-def _parse_and_validate(text: str) -> dict[str, Any]:
+def _parse_and_validate(text: str, *, task_profile: str = "kettle_green_plate") -> dict[str, Any]:
+    vocab = _get_profile_vocab(task_profile)
     candidate = text.strip()
     if candidate.startswith("```"):
         candidate = re.sub(r"^```(?:json)?\s*|\s*```$", "", candidate, flags=re.IGNORECASE)
@@ -82,10 +120,13 @@ def _parse_and_validate(text: str) -> dict[str, Any]:
     language_id = result.get("recovery_language_id")
     confidence = result.get("confidence")
     evidence = result.get("evidence", "")
-    if not isinstance(detected, bool) or reason_id not in FAILURE_REASONS:
+    if not isinstance(detected, bool) or reason_id not in vocab["failure_reasons"]:
         raise ValueError("model returned invalid detection fields")
     if detected:
-        if reason_id not in REASON_TO_LANGUAGE or language_id != REASON_TO_LANGUAGE[reason_id]:
+        if (
+            reason_id not in vocab["reason_to_language"]
+            or language_id != vocab["reason_to_language"][reason_id]
+        ):
             raise ValueError("model returned an invalid reason/language mapping")
     elif reason_id not in {"NO_CLEAR_FAILURE", "UNCERTAIN_FAILURE"} or language_id is not None:
         raise ValueError("non-failure response must use a null recovery language")
@@ -210,8 +251,50 @@ def build_intervention_prompt(
     context: str,
     *,
     include_expectation: bool = False,
+    task_profile: str = "kettle_green_plate",
 ) -> str:
-    """Build the original intervention prompt, optionally adding an expectation field."""
+    """Build the intervention prompt for the requested task profile."""
+    if task_profile != "kettle_green_plate":
+        vocab = _get_profile_vocab(task_profile)
+        if not vocab["recovery_languages"]:
+            raise ValueError(
+                f"Task profile {task_profile!r} has no recovery_languages configured yet. "
+                f"Define RECOVERY_LANGUAGES in src/lerobot/utils/task_profiles/{task_profile}.py "
+                "before enabling Recovery VLM diagnosis."
+            )
+        reason_mapping = "\n".join(
+            f"- {reason_id} -> {lang_id}: {vocab['recovery_languages'][lang_id]}"
+            for reason_id, lang_id in vocab["reason_to_language"].items()
+        )
+        prompt = (
+            "你是机器人单张 head 相机图像的场景诊断器。只输入一张当前图像。\n"
+            f"任务：{task}\n"
+            f"外部触发信息：{TRIGGERS.get(trigger, trigger)}\n"
+            f"用户补充上下文（可为空）：{context}\n"
+            "请根据当前可见状态判断是否存在失败，并从以下固定失败原因和恢复语言中选择：\n"
+            f"{reason_mapping}\n"
+            "- 无明显失败：NO_CLEAR_FAILURE（failure_detected=false, recovery_language_id=null）\n"
+            "- 无法确认：UNCERTAIN_FAILURE（failure_detected=false, recovery_language_id=null）\n"
+            "只输出一个 JSON 对象，无 Markdown。格式：\n"
+            '{"objects":[{"name":"物体","location":"画面位置","state":"可见状态"}],'
+            '"spatial_relations":["物体之间的可见关系"],'
+            '"failure_detected":false,"failure_reason_id":"UNCERTAIN_FAILURE",'
+            '"recovery_language_id":null,"confidence":0.5,"evidence":"关键可见证据及缺失信息"}\n'
+        )
+        if not include_expectation:
+            return prompt
+        expectation_lines = "\n".join(
+            f"- {language_id}: {definition['expectation']} - {definition['description']}"
+            for language_id, definition in vocab["recovery_expectations"].items()
+        )
+        fallback = vocab["fallback_expectation"]
+        return (
+            prompt
+            + "\nExpectation extension：本次响应还必须在顶层 JSON 中包含 `expectation`。\n"
+            f"{expectation_lines}\n"
+            f"如果没有合法 recovery_language_id，expectation 必须为 `{fallback['expectation']}`。\n"
+        )
+
     prompt = build_prompt(task, trigger, context)
     if not include_expectation:
         return prompt
@@ -237,9 +320,34 @@ def build_completion_prompt(
     recovery_language_id: str | None,
     expectation: str,
     expectation_description: str,
+    *,
+    task_profile: str = "kettle_green_plate",
 ) -> str:
     """Build a separate two-image prompt for local recovery handoff verification."""
     language = recovery_language_id or "NO_VALID_RECOVERY_LANGUAGE"
+    if task_profile != "kettle_green_plate":
+        return f"""你是机器人恢复策略的局部完成判断器。输入两张 head 相机图像：
+1. 第一张图像是刚切换到恢复策略时的初始图像；
+2. 第二张图像是恢复策略执行后的当前图像。
+
+原始任务：{task}
+恢复 language：{language}
+目标 expectation：{expectation}
+目标条件：{expectation_description}
+
+你必须明确判断“当前图像本身”是否已经满足目标条件，而不是只判断当前图像是否与初始图像不同。
+场景发生变化但目标条件未满足时，必须输出 false。
+无法可靠判断时必须保守输出 false，并在 missing_conditions 中说明缺失信息。
+
+只输出一个合法 JSON 对象，不要输出 Markdown 或 JSON 之外的文字：
+{{"satisfies_expectation":false,
+"expectation":"{expectation}",
+"confidence":0.5,
+"satisfied_conditions":[],
+"missing_conditions":["尚不满足的可观察条件"],
+"evidence":"当前图像中支持判断的关键可见证据"}}
+confidence 是自评置信度，不是经过校准的概率。
+"""
     return f"""你是机器人恢复策略的局部完成判断器。输入两张 head 相机图像：
 1. 第一张图像是刚切换到恢复策略时的初始图像；
 2. 第二张图像是恢复策略执行后的当前图像。
@@ -325,9 +433,15 @@ def parse_completion_result(text: str) -> dict[str, Any]:
     }
 
 
-def parse_result(text: str, *, require_expectation: bool = False) -> dict[str, Any]:
+def parse_result(
+    text: str,
+    *,
+    require_expectation: bool = False,
+    task_profile: str = "kettle_green_plate",
+) -> dict[str, Any]:
     # Reuse the rollout service's exact reason/language validation.
-    diagnosis = _parse_and_validate(text)
+    vocab = _get_profile_vocab(task_profile)
+    diagnosis = _parse_and_validate(text, task_profile=task_profile)
     decoder = json.JSONDecoder()
     document = None
     for match in re.finditer(r"\{", text):
@@ -352,7 +466,7 @@ def parse_result(text: str, *, require_expectation: bool = False) -> dict[str, A
         raise ValueError("spatial_relations must be a list of strings")
     language_id = diagnosis["recovery_language_id"]
     expectation = document.get("expectation")
-    expected_definition = recovery_expectation(language_id)
+    expected_definition = recovery_expectation(language_id, task_profile=task_profile)
     if require_expectation:
         if expectation != expected_definition["expectation"]:
             raise ValueError(
@@ -365,7 +479,7 @@ def parse_result(text: str, *, require_expectation: bool = False) -> dict[str, A
         "objects": objects,
         "spatial_relations": relations,
         **diagnosis,
-        "recovery_language": RECOVERY_LANGUAGES.get(language_id),
+        "recovery_language": vocab["recovery_languages"].get(language_id),
         **({"expectation": expectation} if expectation is not None else {}),
     }
 

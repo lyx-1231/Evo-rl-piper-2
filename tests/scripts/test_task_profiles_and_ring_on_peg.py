@@ -1,0 +1,352 @@
+"""Tests for multi-task profiles and ring-on-peg SAM2 verification."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+
+import numpy as np
+
+from lerobot.scripts.placement_verifier import PlacementConfig, PlacementMonitor, PlacementVerifier
+from lerobot.scripts.recovery_vlm_monitor import RecoveryVLMConfig, RecoveryVLMMonitor, parse_vlm_json
+from lerobot.scripts.vlac_intervention_detector import VLACInterventionConfig, VLACInterventionDetector
+from lerobot.utils.recovery_language import (
+    REASON_TO_LANGUAGE,
+    RECOVERY_LANGUAGE_CHOICES,
+    RECOVERY_LANGUAGES,
+    build_recovery_task,
+)
+from lerobot.utils.task_profiles import (
+    DEFAULT_TASK_PROFILE,
+    apply_task_profile_to_placement_config,
+    apply_task_profile_to_vlac_config,
+    get_task_profile,
+    list_task_profiles,
+)
+
+
+def _load_ring_worker_module():
+    worker_path = Path(__file__).resolve().parents[2] / "scripts" / "grounded_ring_on_peg_worker.py"
+    spec = importlib.util.spec_from_file_location("grounded_ring_on_peg_worker", worker_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class TaskProfileRegistryTest(unittest.TestCase):
+    def test_default_profile_is_kettle_and_backward_compatible(self):
+        self.assertEqual(DEFAULT_TASK_PROFILE, "kettle_green_plate")
+        self.assertIn("kettle_green_plate", list_task_profiles())
+        self.assertIn("insert_ring_onto_peg", list_task_profiles())
+
+        profile = get_task_profile()
+        self.assertEqual(profile.profile_id, "kettle_green_plate")
+        self.assertEqual(profile.recovery_languages, RECOVERY_LANGUAGES)
+        self.assertEqual(profile.reason_to_language, REASON_TO_LANGUAGE)
+        self.assertEqual(profile.language_choices, RECOVERY_LANGUAGE_CHOICES)
+        self.assertTrue(profile.has_recovery_vocabulary())
+        self.assertIsNotNone(profile.sam2_misaligned_override)
+
+        task = build_recovery_task(
+            "Put the kettle in the center of the green plate.",
+            "REGRASP_KETTLE_AND_CENTER_ON_PLATE",
+        )
+        self.assertIn("Regrasp the kettle", task)
+
+    def test_unknown_profile_raises(self):
+        with self.assertRaises(ValueError):
+            get_task_profile("nonexistent_task_profile")
+
+    def test_insert_ring_profile_placement_defaults_and_cli_override(self):
+        profile = get_task_profile("insert_ring_onto_peg")
+        self.assertFalse(profile.has_recovery_vocabulary())
+        self.assertIsNone(profile.sam2_misaligned_override)
+
+        cfg = PlacementConfig(enable=True)
+        apply_task_profile_to_placement_config(cfg, profile, default_config=PlacementConfig())
+        self.assertEqual(cfg.relation, "ring_on_peg")
+        self.assertEqual(cfg.source_query, "blue ring")
+        self.assertEqual(cfg.target_query, "white vertical peg")
+        self.assertEqual(cfg.base_query, "white rectangular base")
+        self.assertTrue(Path(cfg.worker_path).is_file())
+        self.assertAlmostEqual(cfg.box_threshold, 0.20)
+        self.assertAlmostEqual(cfg.text_threshold, 0.25)
+
+        # Explicit CLI override must be preserved.
+        override_cfg = PlacementConfig(enable=True, source_query="red ring", ring_center_tolerance_px=15.0)
+        apply_task_profile_to_placement_config(override_cfg, profile, default_config=PlacementConfig())
+        self.assertEqual(override_cfg.source_query, "red ring")
+        self.assertAlmostEqual(override_cfg.ring_center_tolerance_px, 15.0)
+        self.assertEqual(override_cfg.relation, "ring_on_peg")
+        self.assertAlmostEqual(override_cfg.prepare_interval_s, 1.0)
+
+    def test_insert_ring_profile_vlac_defaults_and_kettle_untouched(self):
+        ring_profile = get_task_profile("insert_ring_onto_peg")
+        vlac_cfg = VLACInterventionConfig(enable=True)
+        apply_task_profile_to_vlac_config(vlac_cfg, ring_profile, default_config=VLACInterventionConfig())
+        self.assertAlmostEqual(vlac_cfg.startup_grace_s, 6.0)
+        self.assertAlmostEqual(vlac_cfg.stall_window_s, 8.0)
+        self.assertEqual(vlac_cfg.stall_min_samples, 5)
+        self.assertAlmostEqual(vlac_cfg.stall_confirm_s, 2.0)
+        self.assertAlmostEqual(vlac_cfg.value_trend_s, 1.5)
+
+        # Explicit CLI override is preserved.
+        custom_vlac = VLACInterventionConfig(enable=True, stall_window_s=12.0)
+        apply_task_profile_to_vlac_config(custom_vlac, ring_profile, default_config=VLACInterventionConfig())
+        self.assertAlmostEqual(custom_vlac.stall_window_s, 12.0)
+        self.assertAlmostEqual(custom_vlac.startup_grace_s, 6.0)
+
+        # Kettle profile leaves VLAC defaults completely untouched.
+        kettle_profile = get_task_profile("kettle_green_plate")
+        kettle_vlac = VLACInterventionConfig(enable=True)
+        apply_task_profile_to_vlac_config(kettle_vlac, kettle_profile, default_config=VLACInterventionConfig())
+        self.assertAlmostEqual(kettle_vlac.startup_grace_s, 15.0)
+        self.assertAlmostEqual(kettle_vlac.stall_window_s, 20.0)
+        self.assertAlmostEqual(kettle_vlac.stall_confirm_s, 5.0)
+
+    def test_recovery_vlm_detector_override_respects_profile(self):
+        kettle_monitor = RecoveryVLMMonitor(
+            RecoveryVLMConfig(),
+            task="Put the kettle in the center of the green plate.",
+            task_profile="kettle_green_plate",
+        )
+        ring_monitor = RecoveryVLMMonitor(
+            RecoveryVLMConfig(),
+            task="Insert the ring onto the peg.",
+            task_profile="insert_ring_onto_peg",
+        )
+        job = {"trigger_events": [{"source": "sam2", "kind": "placement_misaligned"}]}
+        raw = {
+            "failure_detected": False,
+            "failure_reason_id": "NO_CLEAR_FAILURE",
+            "recovery_language_id": None,
+            "confidence": 0.8,
+            "evidence": "raw",
+        }
+        kettle_out = kettle_monitor._apply_detector_constraints(job, raw)
+        self.assertEqual(kettle_out["failure_reason_id"], "KETTLE_PLACEMENT_MISALIGNED")
+        self.assertEqual(kettle_out["recovery_language_id"], "REGRASP_KETTLE_AND_CENTER_ON_PLATE")
+
+        ring_out = ring_monitor._apply_detector_constraints(job, raw)
+        self.assertEqual(ring_out, raw)
+
+    def test_parse_vlm_json_kettle_unchanged(self):
+        payload = (
+            '{"objects":[{"name":"kettle","location":"center","state":"upright"}],'
+            '"spatial_relations":["kettle on green plate"],'
+            '"failure_detected":true,"failure_reason_id":"KETTLE_GRASP_FAILED",'
+            '"recovery_language_id":"GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE",'
+            '"confidence":0.9,"evidence":"kettle on table"}'
+        )
+        parsed = parse_vlm_json(payload)
+        self.assertTrue(parsed["failure_detected"])
+        self.assertEqual(parsed["recovery_language_id"], "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE")
+
+
+class RingOnPegPlacementMonitorTest(unittest.TestCase):
+    def setUp(self):
+        self.cfg = PlacementConfig(
+            relation="ring_on_peg",
+            source_query="blue ring",
+            target_query="white vertical peg",
+            base_query="white rectangular base",
+            confirm_s=2.0,
+            confirm_samples=3,
+            adjustment_grace_s=3.0,
+            ring_stability_px=8.0,
+        )
+        self.monitor = PlacementMonitor(self.cfg)
+        self.monitor.trigger(0.0)
+
+    def _ev(self, ts: float, *, seated: bool = True, cx: float = 100.0, cy: float = 150.0, valid: bool = True):
+        return {
+            "timestamp": ts,
+            "verify": True,
+            "valid": valid,
+            "seated": seated,
+            "ring_center": [cx, cy] if valid else [],
+            "horizontal_offset": 2.0 if seated else 30.0,
+            "seat_clearance": 0.0 if seated else -40.0,
+        }
+
+    def test_seated_and_stable_confirms_success(self):
+        self.assertEqual(self.monitor.update(self._ev(0.0, seated=True, cx=100, cy=150)), "verifying")
+        self.assertEqual(self.monitor.update(self._ev(1.0, seated=True, cx=102, cy=151)), "verifying")
+        self.assertEqual(self.monitor.update(self._ev(2.0, seated=True, cx=101, cy=150)), "success")
+
+    def test_seated_but_unstable_stays_verifying(self):
+        self.assertEqual(self.monitor.update(self._ev(0.0, seated=True, cx=100, cy=150)), "verifying")
+        self.assertEqual(self.monitor.update(self._ev(1.0, seated=True, cx=115, cy=150)), "verifying")
+        self.assertEqual(self.monitor.update(self._ev(2.0, seated=True, cx=100, cy=150)), "verifying")
+
+    def test_not_seated_fails_after_grace(self):
+        self.assertEqual(self.monitor.update(self._ev(0.0, seated=False)), "verifying")
+        self.assertEqual(self.monitor.update(self._ev(1.0, seated=False)), "verifying")
+        self.assertEqual(self.monitor.update(self._ev(2.0, seated=False)), "verifying")
+        self.assertEqual(self.monitor.update(self._ev(3.0, seated=False)), "fail")
+
+    def test_invalid_frame_reacquires_and_times_out(self):
+        self.assertEqual(self.monitor.update(self._ev(0.5, valid=False)), "reacquiring")
+        self.assertEqual(self.monitor.check_timeout(3.5), "tracking_lost")
+
+    def test_pretrigger_seated_confirms_success_without_vlac_and_never_fails(self):
+        self.monitor.reset()  # Not triggered by VLAC (verify=False)
+        for ts in (0.0, 1.0, 2.0, 3.0, 4.0):
+            ev = {**self._ev(ts, seated=False), "verify": False}
+            self.assertEqual(self.monitor.update(ev), "preparing")
+        # Once ring seats and stays stable for confirm_s, confirm success immediately!
+        self.assertEqual(self.monitor.update({**self._ev(5.0, seated=True, cx=100, cy=150), "verify": False}), "preparing")
+        self.assertEqual(self.monitor.update({**self._ev(6.0, seated=True, cx=101, cy=150), "verify": False}), "preparing")
+        self.assertEqual(self.monitor.update({**self._ev(7.0, seated=True, cx=100, cy=151), "verify": False}), "success")
+        # Subsequent VLAC trigger must preserve already-confirmed success state.
+        self.monitor.trigger(8.0)
+        self.assertEqual(self.monitor.state, "success")
+
+    def test_ring_on_peg_independent_success_suppresses_vlac_stall(self):
+        vlac_cfg = VLACInterventionConfig(
+            enable=True,
+            startup_grace_s=2.0,
+            stall_window_s=4.0,
+            stall_min_samples=3,
+            stall_confirm_s=1.0,
+            value_trend_s=1.0,
+            value_confirm_samples=2,
+            placement=PlacementConfig(
+                enable=True,
+                relation="ring_on_peg",
+                source_query="blue ring",
+                target_query="white vertical peg",
+                base_query="white rectangular base",
+            ),
+        )
+        detector = VLACInterventionDetector(vlac_cfg, task="Insert the ring onto the peg.")
+        detector.begin_episode()
+        # Simulate SAM2 confirming seated=True before VLAC reaches high value.
+        detector._placement.monitor.state = "success"
+        for ts in range(10):
+            detector._poll_value(
+                {"type": "value", "generation": detector._generation, "timestamp": float(ts), "value": 8.0},
+                now=float(ts),
+                age=0.0,
+            )
+        self.assertEqual(detector.drain_intervention_events(), [])
+
+        # If SAM2 has NOT confirmed success, VLAC stall still fires normally.
+        detector.begin_episode()
+        detector._placement.monitor.state = "preparing"
+        for ts in range(10):
+            detector._poll_value(
+                {"type": "value", "generation": detector._generation, "timestamp": float(ts), "value": 8.0},
+                now=float(ts),
+                age=0.0,
+            )
+        events = detector.drain_intervention_events()
+        self.assertTrue(any(e["source"] == "vlac" and e["kind"] == "stalled" for e in events))
+
+
+MOCK_RING_WORKER = '''import json, sys
+config = json.loads(sys.stdin.readline())
+print(json.dumps(dict(type='ready', protocol_version=2, decision_method='ring_on_peg')), flush=True)
+for line in sys.stdin:
+    job = json.loads(line)
+    result = {key: job[key] for key in ('generation', 'sample_id', 'timestamp', 'verify')}
+    result.update(
+        type='placement',
+        decision_method='ring_on_peg',
+        valid=True,
+        seated=True,
+        ring_center=[100.0, 150.0],
+        horizontal_offset=1.5,
+        seat_clearance=0.0,
+        verdict='success',
+    )
+    print(json.dumps(result), flush=True)
+'''
+
+
+class RingOnPegWorkerProcessAndGeometryTest(unittest.TestCase):
+    def test_verifier_handshake_with_ring_on_peg_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            worker = root / "ring_worker.py"
+            worker.write_text(MOCK_RING_WORKER)
+            cfg = PlacementConfig(
+                enable=True,
+                relation="ring_on_peg",
+                source_query="blue ring",
+                target_query="white vertical peg",
+                base_query="white rectangular base",
+                python_executable=sys.executable,
+                grounded_sam_root=str(root),
+                worker_path=str(worker),
+                sample_interval_s=0.01,
+                debug_dir="",
+                log_results=False,
+            )
+            verifier = PlacementVerifier(cfg, str(root))
+            self.addCleanup(verifier.close)
+            verifier.start()
+            frame = np.zeros((16, 16, 3), dtype=np.uint8)
+            now = time.monotonic()
+            verifier.trigger(now)
+            verifier.update(frame, now)
+            res = verifier._results.get(timeout=5)
+            self.assertEqual(res["decision_method"], "ring_on_peg")
+            self.assertTrue(res["seated"])
+
+    def test_ring_worker_static_layout_and_geometry(self):
+        mod = _load_ring_worker_module()
+        # Synthetic 200x200 image:
+        # base: rows 140..170, cols 50..150 (width=100)
+        # peg:  rows 60..145, cols 95..105 (width=10, center_x=100, peg_top_y=60, seat_y=140)
+        # ring: rows 115..139, cols 80..120 (center=(100, 127), bottom=139 -> seated!)
+        base_mask = np.zeros((200, 200), dtype=bool)
+        base_mask[140:170, 50:150] = True
+        peg_mask = np.zeros((200, 200), dtype=bool)
+        peg_mask[60:145, 95:106] = True
+        ring_mask = np.zeros((200, 200), dtype=bool)
+        ring_mask[115:140, 80:121] = True
+
+        masks = np.stack([ring_mask, peg_mask, base_mask], axis=0)
+        labels = ["blue ring", "white vertical peg", "white rectangular base"]
+        scores = [0.9, 0.85, 0.88]
+
+        r_idx, p_idx, b_idx = mod.select_object_indices(labels, masks, scores)
+        self.assertEqual((r_idx, p_idx, b_idx), (0, 1, 2))
+        layout = mod.build_static_layout(masks, r_idx, p_idx, b_idx)
+        self.assertAlmostEqual(layout.peg_center_x, 100.0, delta=1.0)
+        self.assertAlmostEqual(layout.peg_top_y, 60.0, delta=1.0)
+        self.assertAlmostEqual(layout.seat_y, 140.0, delta=1.0)
+
+        seated_geom = mod.analyze_geometry(
+            mod.mask_to_xyxy(ring_mask),
+            layout,
+            center_tolerance_px=10.0,
+            min_depth=0.20,
+            seat_tolerance_px=8.0,
+        )
+        self.assertTrue(seated_geom["centered"])
+        self.assertTrue(seated_geom["inserted"])
+        self.assertTrue(seated_geom["seated"])
+
+        # Ring far to the left -> not centered / not seated
+        off_ring_bbox = np.asarray([10.0, 115.0, 50.0, 139.0], dtype=np.float32)
+        off_geom = mod.analyze_geometry(
+            off_ring_bbox,
+            layout,
+            center_tolerance_px=10.0,
+            min_depth=0.20,
+            seat_tolerance_px=8.0,
+        )
+        self.assertFalse(off_geom["centered"])
+        self.assertFalse(off_geom["seated"])
+
+
+if __name__ == "__main__":
+    unittest.main()

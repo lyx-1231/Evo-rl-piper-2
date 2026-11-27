@@ -50,7 +50,7 @@ from lerobot.teleoperators import Teleoperator, koch_leader, omx_leader, so_lead
 from lerobot.teleoperators.keyboard.teleop_keyboard import KeyboardTeleop
 from lerobot.utils.constants import ACTION, OBS_STR
 from lerobot.utils.recording_annotations import resolve_collector_policy_id
-from lerobot.utils.recovery_language import RECOVERY_LANGUAGE_CHOICES, RECOVERY_LANGUAGES, build_recovery_task
+from lerobot.utils.task_profiles import TaskProfile, get_task_profile
 from lerobot.utils.robot_utils import precise_sleep
 from lerobot.utils.utils import get_safe_torch_device
 from lerobot.utils.visualization_utils import log_rerun_data
@@ -140,7 +140,11 @@ def record_loop(
     recovery_language_labeling_output_path: str = "./outputs/recovery_human_labels.jsonl",
     communication_retry_timeout_s: float = 2.0,
     communication_retry_interval_s: float = 0.1,
+    task_profile: str | TaskProfile | None = None,
 ):
+    profile = task_profile if isinstance(task_profile, TaskProfile) else get_task_profile(task_profile)
+    recovery_languages = profile.recovery_languages
+    recovery_language_choices = profile.language_choices
     if acp_inference is None:
         acp_inference = ACPInferenceConfig()
     for name, value in (
@@ -433,7 +437,7 @@ def record_loop(
         return next(
             (
                 choice
-                for choice, (_, language_id) in RECOVERY_LANGUAGE_CHOICES.items()
+                for choice, (_, language_id) in recovery_language_choices.items()
                 if language_id == recovery_language_id
             ),
             None,
@@ -615,13 +619,13 @@ def record_loop(
         if (
             recovery_expectation_switch
             and label is not None
-            and label.get("recovery_language_id") in RECOVERY_LANGUAGES
+            and label.get("recovery_language_id") in recovery_languages
         ):
-            definition = recovery_expectation(label["recovery_language_id"])
+            definition = profile.recovery_expectation(label["recovery_language_id"])
             label = {**label, "expectation": definition["expectation"]}
             expectation_definition = definition
         elif recovery_expectation_switch:
-            expectation_definition = recovery_expectation(None)
+            expectation_definition = profile.recovery_expectation(None)
         selected_recovery_label = label
         recovery_expectation_id = (
             str(expectation_definition["expectation"])
@@ -629,7 +633,7 @@ def record_loop(
             else None
         )
         recovery_task = (
-            build_recovery_task(single_task or "", label["recovery_language_id"])
+            profile.build_recovery_task(single_task or "", label["recovery_language_id"])
             if label is not None
             else (recovery_task_override if recovery_task_override is not None else single_task or "")
         )
@@ -727,7 +731,7 @@ def record_loop(
         logging.warning(
             "原始策略继续运行。请按 1、2 或 3 选择恢复语言，选择后再按 r 才会暂停并切换："
         )
-        for choice, (failure_reason_id, recovery_language_id) in RECOVERY_LANGUAGE_CHOICES.items():
+        for choice, (failure_reason_id, recovery_language_id) in recovery_language_choices.items():
             marker = " (VLM 建议)" if choice == suggested_choice else ""
             logging.warning(
                 "%s=%s / %s%s",
@@ -875,7 +879,7 @@ def record_loop(
             label.get("recovery_language"),
         )
         logging.warning("请按 1、2 或 3 选择新的恢复语言，再按 r 应用：")
-        for choice, (failure_reason_id, recovery_language_id) in RECOVERY_LANGUAGE_CHOICES.items():
+        for choice, (failure_reason_id, recovery_language_id) in recovery_language_choices.items():
             marker = " (VLM 建议)" if choice == suggested_choice else ""
             logging.warning(
                 "%s=%s / %s%s",
@@ -999,8 +1003,8 @@ def record_loop(
             "recovery_language_id": label.get("recovery_language_id") if label else None,
             "recovery_language": label.get("recovery_language") if label else None,
             "task": (
-                build_recovery_task(single_task, label["recovery_language_id"])
-                if label and single_task and label.get("recovery_language_id") in RECOVERY_LANGUAGES
+                profile.build_recovery_task(single_task, label["recovery_language_id"])
+                if label and single_task and label.get("recovery_language_id") in recovery_languages
                 else single_task
             ),
             "vlm_provider": label.get("provider") if label else None,
@@ -1019,7 +1023,7 @@ def record_loop(
             return
         label = selected_recovery_label
         if dataset is not None and label is not None:
-            recovery_task = build_recovery_task(single_task or "", label["recovery_language_id"])
+            recovery_task = profile.build_recovery_task(single_task or "", label["recovery_language_id"])
             for frame_index in range(recovery_intervention_start, end_frame):
                 dataset.episode_buffer["task"][frame_index] = recovery_task
                 if "complementary_info.recovery_language_id" in dataset.features:
@@ -1525,7 +1529,7 @@ def record_loop(
                             if selected_recovery_label is not None
                             else None
                         )
-                        expected_definition = recovery_expectation(selected_language_id)
+                        expected_definition = profile.recovery_expectation(selected_language_id)
                         result_matches = (
                             result.get("ok")
                             and result.get("expectation") == expected_definition["expectation"]
@@ -1627,11 +1631,11 @@ def record_loop(
                 if result is not None:
                     replan_request_id = None
                     replan_request_started_t = None
-                    if result.get("ok") and result.get("recovery_language_id") in RECOVERY_LANGUAGES:
+                    if result.get("ok") and result.get("recovery_language_id") in recovery_languages:
                         replan_label = {
                             "failure_reason_id": result.get("failure_reason_id"),
                             "recovery_language_id": result["recovery_language_id"],
-                            "recovery_language": RECOVERY_LANGUAGES[result["recovery_language_id"]],
+                            "recovery_language": recovery_languages[result["recovery_language_id"]],
                             "provider": result.get("provider", "unknown"),
                             "confidence": result.get("confidence"),
                             "evidence": result.get("evidence", ""),
@@ -1976,11 +1980,11 @@ def record_loop(
             if result is not None:
                 advisory_request_id = None
                 advisory_request_started_t = None
-                if result.get("ok") and result.get("recovery_language_id") in RECOVERY_LANGUAGES:
+                if result.get("ok") and result.get("recovery_language_id") in recovery_languages:
                     pending_recovery_label = {
                         "failure_reason_id": result.get("failure_reason_id"),
                         "recovery_language_id": result["recovery_language_id"],
-                        "recovery_language": RECOVERY_LANGUAGES[result["recovery_language_id"]],
+                        "recovery_language": recovery_languages[result["recovery_language_id"]],
                         "provider": result.get("provider", "unknown"),
                         "confidence": result.get("confidence"),
                         "evidence": result.get("evidence", ""),
@@ -2047,11 +2051,11 @@ def record_loop(
             if result is not None:
                 recovery_request_id = None
                 recovery_request_started_t = None
-                if result.get("ok") and result.get("recovery_language_id") in RECOVERY_LANGUAGES:
+                if result.get("ok") and result.get("recovery_language_id") in recovery_languages:
                     vlm_recovery_label = {
                         "failure_reason_id": result.get("failure_reason_id"),
                         "recovery_language_id": result["recovery_language_id"],
-                        "recovery_language": RECOVERY_LANGUAGES[result["recovery_language_id"]],
+                        "recovery_language": recovery_languages[result["recovery_language_id"]],
                         "provider": result.get("provider", "unknown"),
                         "confidence": result.get("confidence"),
                         "evidence": result.get("evidence", ""),

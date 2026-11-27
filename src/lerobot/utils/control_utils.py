@@ -41,7 +41,7 @@ from lerobot.policies.utils import prepare_observation_for_inference
 from lerobot.processor import PolicyAction, PolicyProcessorPipeline
 from lerobot.robots import Robot
 from lerobot.utils.recording_annotations import EPISODE_FAILURE, EPISODE_SUCCESS
-from lerobot.utils.recovery_language import RECOVERY_LANGUAGE_CHOICES, RECOVERY_LANGUAGES
+from lerobot.utils.task_profiles import TaskProfile, get_task_profile
 
 # Minimum interval (seconds) between consecutive intervention toggle presses.
 INTERVENTION_TOGGLE_COOLDOWN_S = 0.5
@@ -81,6 +81,7 @@ class TTYKeyboardListener:
         recovery_execution_enabled: bool = False,
         recovery_language_confirmation_enabled: bool = False,
         recovery_outcome_labeling_enabled: bool = False,
+        task_profile: str | TaskProfile | None = None,
     ):
         self.events = events
         self.intervention_toggle_key = intervention_toggle_key.lower()
@@ -90,6 +91,9 @@ class TTYKeyboardListener:
         self.recovery_execution_enabled = recovery_execution_enabled
         self.recovery_language_confirmation_enabled = recovery_language_confirmation_enabled
         self.recovery_outcome_labeling_enabled = recovery_outcome_labeling_enabled
+        self.task_profile = (
+            task_profile if isinstance(task_profile, TaskProfile) else get_task_profile(task_profile)
+        )
         self._fd = sys.stdin.fileno()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -186,13 +190,13 @@ class TTYKeyboardListener:
         elif (
             self.recovery_language_labeling_enabled
             or self.recovery_language_confirmation_enabled
-        ) and normalized in {"1", "2", "3"}:
-            choice = RECOVERY_LANGUAGE_CHOICES[int(normalized)]
+        ) and normalized in self.task_profile.choice_keys:
+            choice = self.task_profile.language_choices[int(normalized)]
             self.events["recovery_language_choice"] = {
                 "choice": int(normalized),
                 "failure_reason_id": choice[0],
                 "recovery_language_id": choice[1],
-                "recovery_language": RECOVERY_LANGUAGES[choice[1]],
+                "recovery_language": self.task_profile.recovery_languages[choice[1]],
                 "provider": "human",
             }
             print(
@@ -272,6 +276,7 @@ def init_keyboard_listener(
     recovery_execution_enabled: bool = False,
     recovery_language_confirmation_enabled: bool = False,
     recovery_outcome_labeling_enabled: bool = False,
+    task_profile: str | TaskProfile | None = None,
 ):
     """
     Initializes a non-blocking keyboard listener for real-time user interaction.
@@ -299,6 +304,8 @@ def init_keyboard_listener(
     events["episode_outcome"] = None
     events["recovery_language_choice"] = None
     events["recovery_outcome_choice"] = None
+
+    profile = task_profile if isinstance(task_profile, TaskProfile) else get_task_profile(task_profile)
 
     listener = None
     if not is_headless():
@@ -339,14 +346,14 @@ def init_keyboard_listener(
                         or recovery_language_confirmation_enabled
                     )
                     and hasattr(key, "char")
-                    and key.char in {"1", "2", "3"}
+                    and key.char in profile.choice_keys
                 ):
-                    choice = RECOVERY_LANGUAGE_CHOICES[int(key.char)]
+                    choice = profile.language_choices[int(key.char)]
                     events["recovery_language_choice"] = {
                         "choice": int(key.char),
                         "failure_reason_id": choice[0],
                         "recovery_language_id": choice[1],
-                        "recovery_language": RECOVERY_LANGUAGES[choice[1]],
+                        "recovery_language": profile.recovery_languages[choice[1]],
                         "provider": "human",
                     }
                     print(
@@ -398,6 +405,7 @@ def init_keyboard_listener(
             recovery_execution_enabled=recovery_execution_enabled,
             recovery_language_confirmation_enabled=recovery_language_confirmation_enabled,
             recovery_outcome_labeling_enabled=recovery_outcome_labeling_enabled,
+            task_profile=profile,
         )
         listener.start()
         logging.warning(

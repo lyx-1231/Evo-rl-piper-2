@@ -1,0 +1,73 @@
+"""Insert-ring-onto-peg task profile.
+
+VLAC progress monitoring works directly with a task-specific reference video/images.
+SAM2 verification uses the dedicated online ring-on-peg worker
+(`scripts/grounded_ring_on_peg_worker.py`) based on static peg/base geometry and
+ring tracking.
+
+Recovery languages, VLM diagnosis prompts, and local expectations are intentionally
+left extensible (not hardcoded) so they can be refined after experiments.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+PROFILE_ID = "insert_ring_onto_peg"
+DEFAULT_TASK = "Insert the ring onto the peg."
+
+# TODO: Populate concrete failure reasons, recovery languages, choices, and
+# expectations after experimental validation on the ring-on-peg task.
+FAILURE_REASONS = frozenset(
+    {
+        "NO_CLEAR_FAILURE",
+        "UNCERTAIN_FAILURE",
+    }
+)
+
+RECOVERY_LANGUAGES: dict[str, str] = {}
+
+REASON_TO_LANGUAGE: dict[str, str] = {}
+
+RECOVERY_LANGUAGE_CHOICES: dict[int, tuple[str, str]] = {}
+
+RECOVERY_EXPECTATIONS: dict[str, dict[str, Any]] = {}
+
+FALLBACK_RECOVERY_EXPECTATION: dict[str, Any] = {
+    "expectation": "RING_INSERTED_ON_PEG",
+    "description": "The ring is inserted onto the peg and seated on the base.",
+    "requires_sam2": True,
+}
+
+# Leave None until recovery languages are finalized for this task.
+SAM2_MISALIGNED_OVERRIDE: dict[str, str] | None = None
+
+_RING_ON_PEG_WORKER = str(
+    Path(__file__).resolve().parents[4] / "scripts" / "grounded_ring_on_peg_worker.py"
+)
+
+PLACEMENT_DEFAULTS: dict[str, Any] = {
+    "relation": "ring_on_peg",
+    "source_query": "blue ring",
+    "target_query": "white vertical peg",
+    "base_query": "white rectangular base",
+    "worker_path": _RING_ON_PEG_WORKER,
+    "prepare_interval_s": 1.0,
+    "box_threshold": 0.20,
+    "text_threshold": 0.25,
+    "ring_center_tolerance_px": 10.0,
+    "ring_min_depth": 0.20,
+    "ring_seat_tolerance_px": 8.0,
+    "ring_stability_px": 8.0,
+}
+
+# Faster VLAC stall detection defaults for the ring-on-peg task.
+# Explicit CLI flags (--vlac.*) always take precedence over these defaults.
+VLAC_DEFAULTS: dict[str, Any] = {
+    "startup_grace_s": 6.0,
+    "stall_window_s": 8.0,
+    "stall_min_samples": 5,
+    "stall_confirm_s": 2.0,
+    "value_trend_s": 1.5,
+}

@@ -532,14 +532,27 @@ class VLACInterventionDetector:
             self._completion_confirmed = False
         self._recovery_segment_active = False
 
+    def _is_independent_sam2_success(self) -> bool:
+        """Ring-on-peg SAM2 confirms completion independently of VLAC value."""
+        return (
+            self._placement is not None
+            and self.config.placement.relation == "ring_on_peg"
+            and self._placement.monitor.state == "success"
+        )
+
     def get_recovery_completion_status(self) -> dict[str, Any]:
         """Return level-triggered completion state for the active recovery segment."""
+        independent_sam2_success = self._is_independent_sam2_success()
         vlac_complete = (
-            self._task_completed
-            if self.config.staged_completion_enabled
+            True
+            if independent_sam2_success
             else (
-                self.config.decision_mode == "value"
-                and self._value_state == "likely_complete"
+                self._task_completed
+                if self.config.staged_completion_enabled
+                else (
+                    self.config.decision_mode == "value"
+                    and self._value_state == "likely_complete"
+                )
             )
         )
         sam2_required = self._placement is not None
@@ -614,6 +627,8 @@ class VLACInterventionDetector:
             placement_state_after = self._placement.monitor.state
             if placement_state_after == "success":
                 self._placement_failure_alerted = False
+                if self.config.placement.relation == "ring_on_peg":
+                    self._intervention_events.clear()
             if placement_state_after in {"fail", "tracking_lost"}:
                 placement_kind = (
                     "placement_misaligned"
@@ -653,12 +668,17 @@ class VLACInterventionDetector:
     def _update_recovery_completion(self, now: float) -> None:
         if not self._recovery_segment_active or self._completion_confirmed:
             return
+        independent_sam2_success = self._is_independent_sam2_success()
         vlac_complete = (
-            self._task_completed
-            if self.config.staged_completion_enabled
+            True
+            if independent_sam2_success
             else (
-                self.config.decision_mode == "value"
-                and self._value_state == "likely_complete"
+                self._task_completed
+                if self.config.staged_completion_enabled
+                else (
+                    self.config.decision_mode == "value"
+                    and self._value_state == "likely_complete"
+                )
             )
         )
         sam2_required = self._placement is not None
@@ -775,6 +795,10 @@ class VLACInterventionDetector:
         if decision.state == "likely_complete" and self._placement is not None:
             self._placement.trigger(now)
         self._value_state = decision.state
+        if self._is_independent_sam2_success():
+            # Ring-on-peg SAM2 has independently confirmed completion; suppress
+            # subsequent VLAC stagnation alerts on the stationary completed scene.
+            return
         for kind, reason in decision.reasons:
             if now - self._alert_times.get(kind, float("-inf")) >= self.config.alert_cooldown_s:
                 self._alert_times[kind] = now

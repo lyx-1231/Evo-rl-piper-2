@@ -22,46 +22,34 @@ from urllib.parse import urljoin, urlsplit
 import numpy as np
 
 from lerobot.utils.recovery_language import RECOVERY_LANGUAGES, REASON_TO_LANGUAGE
+from lerobot.utils.task_profiles import (
+    DEFAULT_TASK_PROFILE,
+    TaskProfile,
+    get_task_profile,
+)
 
 LOGGER = logging.getLogger(__name__)
 
-FAILURE_REASONS = {
-    "KETTLE_GRASP_FAILED",
-    "KETTLE_TIPPED_OVER",
-    "KETTLE_PLACEMENT_MISALIGNED",
-    "NO_CLEAR_FAILURE",
-    "UNCERTAIN_FAILURE",
-}
-
+_DEFAULT_PROFILE = get_task_profile(DEFAULT_TASK_PROFILE)
+FAILURE_REASONS = set(_DEFAULT_PROFILE.failure_reasons)
 RECOVERY_EXPECTATIONS = {
-    "GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE": {
-        "expectation": "KETTLE_ON_PLATE",
-        "description": "The kettle is placed on the green plate.",
-        "requires_sam2": False,
-    },
-    "UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE": {
-        "expectation": "KETTLE_UPRIGHT",
-        "description": "The kettle is upright and is not tipped over.",
-        "requires_sam2": False,
-    },
-    "REGRASP_KETTLE_AND_CENTER_ON_PLATE": {
-        "expectation": "KETTLE_PLACED_AND_CENTERED",
-        "description": "The kettle is placed at the center of the green plate.",
-        "requires_sam2": True,
-    },
+    key: dict(value) for key, value in _DEFAULT_PROFILE.recovery_expectations.items()
 }
-FALLBACK_RECOVERY_EXPECTATION = {
-    "expectation": "KETTLE_PLACED_AND_CENTERED",
-    "description": "The kettle is placed at the center of the green plate.",
-    "requires_sam2": True,
-}
+FALLBACK_RECOVERY_EXPECTATION = dict(_DEFAULT_PROFILE.fallback_expectation)
 
 
-def recovery_expectation(recovery_language_id: str | None) -> dict[str, Any]:
+def _resolve_profile(task_profile: str | TaskProfile | None) -> TaskProfile:
+    if isinstance(task_profile, TaskProfile):
+        return task_profile
+    return get_task_profile(task_profile)
+
+
+def recovery_expectation(
+    recovery_language_id: str | None,
+    task_profile: str | TaskProfile | None = None,
+) -> dict[str, Any]:
     """Return the canonical local handoff expectation for a recovery language."""
-    if recovery_language_id in RECOVERY_EXPECTATIONS:
-        return dict(RECOVERY_EXPECTATIONS[recovery_language_id])
-    return dict(FALLBACK_RECOVERY_EXPECTATION)
+    return _resolve_profile(task_profile).recovery_expectation(recovery_language_id)
 
 
 @dataclass
@@ -124,8 +112,14 @@ class RecoveryVLMConfig:
             raise ValueError("recovery_vlm.jpeg_quality must be between 30 and 100.")
 
 
-def parse_vlm_json(text: str, *, require_expectation: bool = False) -> dict[str, Any]:
+def parse_vlm_json(
+    text: str,
+    *,
+    require_expectation: bool = False,
+    task_profile: str | TaskProfile | None = None,
+) -> dict[str, Any]:
     """Parse the same structured response contract used by the single-image benchmark."""
+    profile = _resolve_profile(task_profile)
     candidate = text.strip()
     if candidate.startswith("```"):
         candidate = re.sub(r"^```(?:json)?\s*|\s*```$", "", candidate, flags=re.IGNORECASE)
@@ -145,12 +139,12 @@ def parse_vlm_json(text: str, *, require_expectation: bool = False) -> dict[str,
     detected = result.get("failure_detected")
     reason_id = result.get("failure_reason_id")
     language_id = result.get("recovery_language_id")
-    if not isinstance(detected, bool) or reason_id not in FAILURE_REASONS:
+    if not isinstance(detected, bool) or reason_id not in profile.failure_reasons:
         raise ValueError("VLM returned invalid failure fields.")
     if detected:
-        if reason_id not in REASON_TO_LANGUAGE:
+        if reason_id not in profile.reason_to_language:
             raise ValueError("Detected failures must use a concrete failure reason.")
-        if language_id != REASON_TO_LANGUAGE[reason_id]:
+        if language_id != profile.reason_to_language[reason_id]:
             raise ValueError("VLM recovery language does not match the failure reason.")
     elif reason_id not in {"NO_CLEAR_FAILURE", "UNCERTAIN_FAILURE"} or language_id is not None:
         raise ValueError("Non-failure responses must use NO_CLEAR_FAILURE/UNCERTAIN_FAILURE and null language.")
@@ -174,7 +168,7 @@ def parse_vlm_json(text: str, *, require_expectation: bool = False) -> dict[str,
     if not isinstance(relations, list) or any(not isinstance(item, str) for item in relations):
         raise ValueError("VLM spatial_relations must be a list of strings.")
     expectation = result.get("expectation")
-    expected_definition = recovery_expectation(language_id)
+    expected_definition = profile.recovery_expectation(language_id)
     if require_expectation:
         if expectation != expected_definition["expectation"]:
             raise ValueError(
@@ -189,7 +183,7 @@ def parse_vlm_json(text: str, *, require_expectation: bool = False) -> dict[str,
         "failure_detected": detected,
         "failure_reason_id": reason_id,
         "recovery_language_id": language_id,
-        "recovery_language": RECOVERY_LANGUAGES.get(language_id),
+        "recovery_language": profile.recovery_languages.get(language_id),
         "confidence": float(confidence),
         "evidence": evidence,
     }
@@ -208,9 +202,11 @@ class RecoveryVLMMonitor:
         output_path: str | Path | None = None,
         *,
         expectation_switch: bool = False,
+        task_profile: str | TaskProfile | None = None,
     ):
         self.config = config
         self.task = task
+        self.task_profile = _resolve_profile(task_profile)
         self.expectation_switch = bool(expectation_switch)
         self.output_path = Path(output_path or config.output_path or "/tmp/cup_recovery_vlm.jsonl").expanduser()
         # Keep at most one pending snapshot. When CPU inference is slow,
@@ -369,7 +365,7 @@ class RecoveryVLMMonitor:
         if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[-1] != 3 or frame.dtype != np.uint8:
             LOGGER.warning("Completion VLM baseline unavailable: missing valid head RGB observation.")
             return False
-        definition = recovery_expectation(recovery_language_id)
+        definition = self.task_profile.recovery_expectation(recovery_language_id)
         with self._write_lock:
             self._completion_initial_frame = np.array(frame, copy=True, order="C")
             self._completion_started_t = time.monotonic()
@@ -399,7 +395,7 @@ class RecoveryVLMMonitor:
             LOGGER.debug("Completion VLM skipped: missing valid current head RGB observation.")
             return None
         now = time.monotonic() if now is None else now
-        definition = recovery_expectation(recovery_language_id)
+        definition = self.task_profile.recovery_expectation(recovery_language_id)
         with self._write_lock:
             initial = self._completion_initial_frame
             started_t = self._completion_started_t
@@ -568,23 +564,25 @@ class RecoveryVLMMonitor:
         """Make authoritative geometric detector decisions override VLM ambiguity."""
         if not self._has_sam2_placement_misalignment(job):
             return result
+        override = self.task_profile.sam2_misaligned_override
+        if not override:
+            return result
 
         constrained = dict(result)
         constrained["failure_detected"] = True
-        constrained["failure_reason_id"] = "KETTLE_PLACEMENT_MISALIGNED"
-        constrained["recovery_language_id"] = "REGRASP_KETTLE_AND_CENTER_ON_PLATE"
-        constrained["recovery_language"] = RECOVERY_LANGUAGES[constrained["recovery_language_id"]]
+        constrained["failure_reason_id"] = override["failure_reason_id"]
+        constrained["recovery_language_id"] = override["recovery_language_id"]
+        constrained["recovery_language"] = self.task_profile.recovery_languages[
+            constrained["recovery_language_id"]
+        ]
         if self.expectation_switch:
-            constrained["expectation"] = recovery_expectation(
+            constrained["expectation"] = self.task_profile.recovery_expectation(
                 constrained["recovery_language_id"]
             )["expectation"]
         constrained["detector_override"] = "sam2_placement_misaligned"
         constrained["vlm_failure_reason_id"] = result.get("failure_reason_id")
         constrained["vlm_recovery_language_id"] = result.get("recovery_language_id")
-        constrained["evidence"] = (
-            "SAM2 已检测到水壶放置偏移超过允许范围；按放置几何验证结果判定为水壶未放在绿色盘子中心，"
-            "需要重新抓取并放回绿色盘子中心。"
-        )
+        constrained["evidence"] = override["evidence"]
         return constrained
 
     def _build_single_image_prompt(
@@ -607,11 +605,19 @@ class RecoveryVLMMonitor:
                 raise RuntimeError(
                     f"Could not import the shared recovery prompt from {shared_scripts}"
                 ) from exc
+        if self.task_profile.profile_id == DEFAULT_TASK_PROFILE:
+            return build_intervention_prompt(
+                self.task,
+                trigger,
+                context,
+                include_expectation=include_expectation,
+            )
         return build_intervention_prompt(
             self.task,
             trigger,
             context,
             include_expectation=include_expectation,
+            task_profile=self.task_profile.profile_id,
         )
 
     def _build_completion_prompt(self, job: dict[str, Any]) -> str:
@@ -622,12 +628,20 @@ class RecoveryVLMMonitor:
             if str(shared_scripts) not in __import__("sys").path:
                 __import__("sys").path.insert(0, str(shared_scripts))
             from recovery_vlm_single_image import build_completion_prompt
-        definition = recovery_expectation(job.get("recovery_language_id"))
+        definition = self.task_profile.recovery_expectation(job.get("recovery_language_id"))
+        if self.task_profile.profile_id == DEFAULT_TASK_PROFILE:
+            return build_completion_prompt(
+                self.task,
+                job.get("recovery_language_id"),
+                definition["expectation"],
+                definition["description"],
+            )
         return build_completion_prompt(
             self.task,
             job.get("recovery_language_id"),
             definition["expectation"],
             definition["description"],
+            task_profile=self.task_profile.profile_id,
         )
 
     @staticmethod
@@ -670,6 +684,8 @@ class RecoveryVLMMonitor:
                 for item in job["frames"]
             ],
         }
+        if self.task_profile.profile_id != DEFAULT_TASK_PROFILE:
+            payload["task_profile"] = self.task_profile.profile_id
         if is_completion:
             payload["prompt_mode"] = "completion_expectation"
             payload["recovery_language_id"] = job.get("recovery_language_id")
@@ -703,6 +719,7 @@ class RecoveryVLMMonitor:
             result = parse_vlm_json(
                 json.dumps(response_json, ensure_ascii=False),
                 require_expectation=self.expectation_switch,
+                task_profile=self.task_profile,
             )
         result["raw_response"] = response_json.get("raw_response")
         if "server_inference_s" in response_json:
@@ -812,6 +829,7 @@ class RecoveryVLMMonitor:
                 result = parse_vlm_json(
                     raw_text,
                     require_expectation=self.expectation_switch,
+                    task_profile=self.task_profile,
                 )
         except Exception as first_exc:
             retry_prompt = (
@@ -834,6 +852,7 @@ class RecoveryVLMMonitor:
                     result = parse_vlm_json(
                         retry_text,
                         require_expectation=self.expectation_switch,
+                        task_profile=self.task_profile,
                     )
                 retry_metadata["retry_after_parse_error"] = True
                 retry_metadata["first_attempt"] = {
@@ -889,12 +908,12 @@ class RecoveryVLMMonitor:
                 event.update(result)
                 event["inference_s"] = round(time.monotonic() - started_t, 3)
                 recovery_language_id = result.get("recovery_language_id")
-                if not is_completion and recovery_language_id in RECOVERY_LANGUAGES:
+                if not is_completion and recovery_language_id in self.task_profile.recovery_languages:
                     with self._write_lock:
                         self._latest_label = {
                             "failure_reason_id": str(result.get("failure_reason_id", "")),
                             "recovery_language_id": recovery_language_id,
-                            "recovery_language": RECOVERY_LANGUAGES[recovery_language_id],
+                            "recovery_language": self.task_profile.recovery_languages[recovery_language_id],
                             "provider": self.config.provider,
                             **(
                                 {"expectation": result["expectation"]}

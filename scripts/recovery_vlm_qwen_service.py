@@ -103,6 +103,7 @@ class QwenRuntime:
             result = parse_result(
                 raw,
                 require_expectation=request["prompt_mode"] == "intervention_expectation",
+                task_profile=request["task_profile"],
             )
         result["raw_response"] = raw
         result["server_inference_s"] = round(time.monotonic() - started, 3)
@@ -117,6 +118,10 @@ def _validate_request(payload: Any) -> dict[str, Any]:
     trigger_events = payload.get("trigger_events", [])
     max_new_tokens = payload.get("max_new_tokens", 512)
     prompt_mode = payload.get("prompt_mode", "intervention")
+    task_profile = payload.get("task_profile", "kettle_green_plate")
+    if not isinstance(task_profile, str) or not task_profile.strip():
+        raise ValueError("task_profile must be a non-empty string")
+    task_profile = task_profile.strip()
     if not isinstance(task, str) or not task.strip() or len(task) > 2000:
         raise ValueError("task must be a non-empty string of at most 2000 characters")
     if not isinstance(max_new_tokens, int) or isinstance(max_new_tokens, bool) or not 32 <= max_new_tokens <= 512:
@@ -148,6 +153,7 @@ def _validate_request(payload: Any) -> dict[str, Any]:
         previous_t = elapsed_s
     request = {
         "task": task,
+        "task_profile": task_profile,
         "trigger_events": trigger_events,
         "max_new_tokens": max_new_tokens,
         "frames": frames,
@@ -158,9 +164,12 @@ def _validate_request(payload: Any) -> dict[str, Any]:
         expectation = payload.get("expectation")
         if recovery_language_id is not None and not isinstance(recovery_language_id, str):
             raise ValueError("recovery_language_id must be a string or null")
-        if recovery_language_id is not None and recovery_language_id not in RECOVERY_LANGUAGES:
+        from recovery_vlm_single_image import _get_profile_vocab
+
+        vocab = _get_profile_vocab(task_profile)
+        if recovery_language_id is not None and recovery_language_id not in vocab["recovery_languages"]:
             raise ValueError("recovery_language_id is not a supported recovery language")
-        expected = recovery_expectation(recovery_language_id)
+        expected = recovery_expectation(recovery_language_id, task_profile=task_profile)
         if expectation != expected["expectation"]:
             raise ValueError(
                 f"expectation must be {expected['expectation']!r} for this recovery language"
@@ -185,6 +194,7 @@ def _build_content(request: dict[str, Any]) -> list[dict[str, Any]]:
                     request["recovery_language_id"],
                     request["expectation"],
                     request["expectation_description"],
+                    task_profile=request["task_profile"],
                 ),
             },
             {"type": "image", "image": images[0]},
@@ -227,6 +237,7 @@ def _build_content(request: dict[str, Any]) -> list[dict[str, Any]]:
                 trigger,
                 "\n".join(context_lines),
                 include_expectation=request["prompt_mode"] == "intervention_expectation",
+                task_profile=request["task_profile"],
             ),
         },
         {"type": "image", "image": image},
