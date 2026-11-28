@@ -39,6 +39,15 @@ class PlacementConfig:
     ring_center_tolerance_px: float = 10.0
     ring_min_depth: float = 0.20
     ring_seat_tolerance_px: float = 8.0
+    ring_max_seat_clearance_px: float = 50.0
+    ring_max_width_scale: float = 2.0
+    ring_max_area_scale: float = 3.0
+    ring_track_max_center_jump_scale: float = 1.5
+    ring_track_min_iou: float = 0.10
+    ring_track_max_aspect_change: float = 1.75
+    ring_reacquire_max_prev_distance_scale: float = 6.0
+    ring_reacquire_max_peg_distance_scale: float = 4.0
+    ring_min_blue_fraction: float = 0.20
     ring_stability_px: float = 8.0
     redetect_interval_s: float = 2.0
     localization_timeout_s: float = 3.0
@@ -89,9 +98,28 @@ class PlacementConfig:
                 raise ValueError(f"placement.{name} must be positive and finite")
         if not math.isfinite(self.ring_min_depth) or not 0.0 <= self.ring_min_depth < 1.0:
             raise ValueError("placement.ring_min_depth must be in [0, 1)")
-        for name in ("adjustment_grace_s", "alert_cooldown_s", "ring_seat_tolerance_px"):
+        for name in (
+            "adjustment_grace_s",
+            "alert_cooldown_s",
+            "ring_seat_tolerance_px",
+            "ring_max_seat_clearance_px",
+        ):
             if not math.isfinite(getattr(self, name)) or getattr(self, name) < 0:
                 raise ValueError(f"placement.{name} must be nonnegative and finite")
+        for name in (
+            "ring_max_width_scale",
+            "ring_max_area_scale",
+            "ring_track_max_center_jump_scale",
+            "ring_track_max_aspect_change",
+            "ring_reacquire_max_prev_distance_scale",
+            "ring_reacquire_max_peg_distance_scale",
+        ):
+            if not math.isfinite(getattr(self, name)) or getattr(self, name) <= 1.0:
+                raise ValueError(f"placement.{name} must be finite and greater than 1")
+        if not math.isfinite(self.ring_track_min_iou) or not 0 <= self.ring_track_min_iou < 1:
+            raise ValueError("placement.ring_track_min_iou must be in [0, 1)")
+        if not math.isfinite(self.ring_min_blue_fraction) or not 0 <= self.ring_min_blue_fraction <= 1:
+            raise ValueError("placement.ring_min_blue_fraction must be in [0, 1]")
         for name in ("box_threshold", "text_threshold", "sam_min_score", "ambiguity_margin", "base_band_fraction"):
             if not math.isfinite(getattr(self, name)) or not 0 < getattr(self, name) <= 1:
                 raise ValueError(f"placement.{name} must be in (0, 1]")
@@ -197,8 +225,8 @@ class PlacementMonitor:
         verdict = "success" if seated else "fail"
         result["verdict"] = verdict
         if not allow_failure and verdict != "success":
-            # Before VLAC triggers verification, SAM2 only confirms independent
-            # completion (seated + stable); it never raises placement failure.
+            # Before VLAC triggers verification, SAM2 may independently confirm
+            # completion, but it never raises placement failure.
             self.history.clear()
             self.state = "preparing"
             return self.state
@@ -312,13 +340,22 @@ class PlacementVerifier:
             self._thread.start()
             if self.config.relation == "ring_on_peg":
                 LOGGER.debug(
-                    "Placement ready (ring_on_peg): %s -> %s / %s, center_tol=%.1fpx, min_depth=%.2f, seat_tol=%.1fpx",
+                    "Placement ready (ring_on_peg): %s -> %s / %s, center_tol=%.1fpx, min_depth=%.2f, seat_tol=%.1fpx, max_seat=%.1fpx, width_scale=%.2f, area_scale=%.2f, jump_scale=%.2f, min_iou=%.2f, aspect_change=%.2f, reacquire_prev_scale=%.2f, reacquire_peg_scale=%.2f, min_blue=%.2f",
                     self.config.source_query,
                     self.config.target_query,
                     self.config.base_query,
                     self.config.ring_center_tolerance_px,
                     self.config.ring_min_depth,
                     self.config.ring_seat_tolerance_px,
+                    self.config.ring_max_seat_clearance_px,
+                    self.config.ring_max_width_scale,
+                    self.config.ring_max_area_scale,
+                    self.config.ring_track_max_center_jump_scale,
+                    self.config.ring_track_min_iou,
+                    self.config.ring_track_max_aspect_change,
+                    self.config.ring_reacquire_max_prev_distance_scale,
+                    self.config.ring_reacquire_max_peg_distance_scale,
+                    self.config.ring_min_blue_fraction,
                 )
             else:
                 LOGGER.debug("Placement ready: %s -> %s, center_distance_threshold_px=%.1f; shared RGB frames only",

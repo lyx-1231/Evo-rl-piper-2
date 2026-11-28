@@ -77,6 +77,19 @@ class TaskProfileRegistryTest(unittest.TestCase):
         self.assertTrue(Path(cfg.worker_path).is_file())
         self.assertAlmostEqual(cfg.box_threshold, 0.20)
         self.assertAlmostEqual(cfg.text_threshold, 0.25)
+        self.assertAlmostEqual(cfg.ring_min_depth, 0.75)
+        self.assertAlmostEqual(cfg.ring_seat_tolerance_px, 0.0)
+        self.assertEqual(cfg.confirm_samples, 4)
+        self.assertAlmostEqual(cfg.confirm_s, 3.0)
+        self.assertAlmostEqual(cfg.ring_max_seat_clearance_px, 60.0)
+        self.assertAlmostEqual(cfg.ring_max_width_scale, 2.0)
+        self.assertAlmostEqual(cfg.ring_max_area_scale, 3.0)
+        self.assertAlmostEqual(cfg.ring_track_max_center_jump_scale, 1.5)
+        self.assertAlmostEqual(cfg.ring_track_min_iou, 0.10)
+        self.assertAlmostEqual(cfg.ring_track_max_aspect_change, 1.75)
+        self.assertAlmostEqual(cfg.ring_reacquire_max_prev_distance_scale, 6.0)
+        self.assertAlmostEqual(cfg.ring_reacquire_max_peg_distance_scale, 4.0)
+        self.assertAlmostEqual(cfg.ring_min_blue_fraction, 0.20)
 
         # Explicit CLI override must be preserved.
         override_cfg = PlacementConfig(enable=True, source_query="red ring", ring_center_tolerance_px=15.0)
@@ -185,6 +198,22 @@ class RingOnPegPlacementMonitorTest(unittest.TestCase):
         self.assertEqual(self.monitor.update(self._ev(1.0, seated=True, cx=115, cy=150)), "verifying")
         self.assertEqual(self.monitor.update(self._ev(2.0, seated=True, cx=100, cy=150)), "verifying")
 
+    def test_ring_success_requires_longer_persistence(self):
+        config = PlacementConfig(
+            relation="ring_on_peg",
+            source_query="blue ring",
+            target_query="white vertical peg",
+            base_query="white rectangular base",
+            confirm_s=3.0,
+            confirm_samples=4,
+        )
+        monitor = PlacementMonitor(config)
+        monitor.trigger(0.0)
+        for timestamp in range(3):
+            state = monitor.update(self._ev(float(timestamp), cx=100, cy=150))
+            self.assertEqual(state, "verifying")
+        self.assertEqual(monitor.update(self._ev(3.0, cx=100, cy=150)), "success")
+
     def test_not_seated_fails_after_grace(self):
         self.assertEqual(self.monitor.update(self._ev(0.0, seated=False)), "verifying")
         self.assertEqual(self.monitor.update(self._ev(1.0, seated=False)), "verifying")
@@ -196,15 +225,14 @@ class RingOnPegPlacementMonitorTest(unittest.TestCase):
         self.assertEqual(self.monitor.check_timeout(3.5), "tracking_lost")
 
     def test_pretrigger_seated_confirms_success_without_vlac_and_never_fails(self):
-        self.monitor.reset()  # Not triggered by VLAC (verify=False)
+        self.monitor.reset()
         for ts in (0.0, 1.0, 2.0, 3.0, 4.0):
             ev = {**self._ev(ts, seated=False), "verify": False}
             self.assertEqual(self.monitor.update(ev), "preparing")
-        # Once ring seats and stays stable for confirm_s, confirm success immediately!
         self.assertEqual(self.monitor.update({**self._ev(5.0, seated=True, cx=100, cy=150), "verify": False}), "preparing")
         self.assertEqual(self.monitor.update({**self._ev(6.0, seated=True, cx=101, cy=150), "verify": False}), "preparing")
         self.assertEqual(self.monitor.update({**self._ev(7.0, seated=True, cx=100, cy=151), "verify": False}), "success")
-        # Subsequent VLAC trigger must preserve already-confirmed success state.
+        # A later VLAC trigger preserves the independently confirmed success.
         self.monitor.trigger(8.0)
         self.assertEqual(self.monitor.state, "success")
 
@@ -335,6 +363,17 @@ class RingOnPegWorkerProcessAndGeometryTest(unittest.TestCase):
         self.assertTrue(seated_geom["inserted"])
         self.assertTrue(seated_geom["seated"])
 
+        held_high_bbox = np.asarray([80.0, 80.0, 120.0, 110.0], dtype=np.float32)
+        held_high_geom = mod.analyze_geometry(
+            held_high_bbox,
+            layout,
+            center_tolerance_px=10.0,
+            min_depth=0.75,
+            seat_tolerance_px=0.0,
+        )
+        self.assertFalse(held_high_geom["inserted"])
+        self.assertFalse(held_high_geom["seated"])
+
         # Ring far to the left -> not centered / not seated
         off_ring_bbox = np.asarray([10.0, 115.0, 50.0, 139.0], dtype=np.float32)
         off_geom = mod.analyze_geometry(
@@ -346,6 +385,88 @@ class RingOnPegWorkerProcessAndGeometryTest(unittest.TestCase):
         )
         self.assertFalse(off_geom["centered"])
         self.assertFalse(off_geom["seated"])
+
+        too_deep_bbox = np.asarray([80.0, 150.0, 120.0, 191.0], dtype=np.float32)
+        too_deep_geom = mod.analyze_geometry(
+            too_deep_bbox,
+            layout,
+            center_tolerance_px=10.0,
+            min_depth=0.20,
+            seat_tolerance_px=8.0,
+            max_seat_clearance_px=50.0,
+        )
+        self.assertFalse(too_deep_geom["seat_clearance_ok"])
+        self.assertFalse(too_deep_geom["seated"])
+
+    def test_ring_mask_size_gate_rejects_sudden_growth(self):
+        mod = _load_ring_worker_module()
+        worker = mod.GroundedRingOnPeg.__new__(mod.GroundedRingOnPeg)
+        worker.max_width_scale = 2.0
+        worker.max_area_scale = 3.0
+        worker.ring_reference_width = 40.0
+        worker.ring_reference_area = 800
+
+        normal = np.zeros((120, 120), dtype=bool)
+        normal[40:70, 40:80] = True
+        enlarged = np.zeros((120, 120), dtype=bool)
+        enlarged[20:100, 10:100] = True
+
+        self.assertTrue(worker._ring_mask_is_plausible(normal))
+        self.assertFalse(worker._ring_mask_is_plausible(enlarged))
+
+    def test_ring_track_continuity_rejects_identity_jump(self):
+        mod = _load_ring_worker_module()
+        worker = mod.GroundedRingOnPeg.__new__(mod.GroundedRingOnPeg)
+        worker.ring_reference_width = 40.0
+        worker.max_center_jump_scale = 1.5
+        worker.track_min_iou = 0.10
+        worker.max_aspect_change = 1.75
+
+        previous = np.zeros((160, 240), dtype=bool)
+        previous[40:70, 80:120] = True
+        worker._remember_ring_track(previous)
+
+        nearby = np.zeros_like(previous)
+        nearby[43:73, 83:123] = True
+        jumped_to_gripper = np.zeros_like(previous)
+        jumped_to_gripper[15:70, 150:195] = True
+
+        self.assertTrue(worker._ring_track_is_continuous(nearby))
+        self.assertFalse(worker._ring_track_is_continuous(jumped_to_gripper))
+
+    def test_ring_blue_fraction_rejects_non_blue_mask(self):
+        mod = _load_ring_worker_module()
+        worker = mod.GroundedRingOnPeg.__new__(mod.GroundedRingOnPeg)
+        rgb = np.zeros((40, 40, 3), dtype=np.uint8)
+        rgb[:, :40] = (20, 80, 220)
+        mask = np.zeros((40, 40), dtype=bool)
+        mask[10:30, 10:30] = True
+        red = rgb.copy()
+        red[mask] = (220, 20, 20)
+
+        self.assertGreater(worker._ring_blue_fraction(rgb, mask), 0.8)
+        self.assertLess(worker._ring_blue_fraction(red, mask), 0.2)
+
+    def test_peg_axis_follows_tilted_peg(self):
+        mod = _load_ring_worker_module()
+        mask = np.zeros((100, 100), dtype=bool)
+        for row in range(10, 80):
+            center_x = round(30 + 0.4 * (row - 10))
+            mask[row, center_x - 2 : center_x + 3] = True
+        bbox = mod.mask_to_xyxy(mask)
+        layout = mod.StaticLayout(
+            base_mask=np.zeros_like(mask),
+            base_bbox=np.asarray([5, 75, 95, 95], dtype=np.float32),
+            peg_mask=mask,
+            peg_bbox=bbox,
+            peg_center_x=50.0,
+            peg_top_y=10.0,
+            peg_width=5.0,
+            seat_y=80.0,
+        )
+
+        self.assertAlmostEqual(layout.peg_center_at(70), 54.0, delta=1.0)
+        self.assertGreater(layout.peg_center_at(70), layout.peg_center_x)
 
 
 if __name__ == "__main__":

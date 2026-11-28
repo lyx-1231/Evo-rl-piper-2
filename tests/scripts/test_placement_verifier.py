@@ -320,13 +320,29 @@ class PlacementVLACIntegrationTest(unittest.TestCase):
             "--vlac.enable=true", "--vlac.placement.enable=true", "--vlac.placement.source_query=cup",
             "--vlac.placement.target_query=saucer", "--vlac.placement.relation=center_distance",
             "--vlac.placement.center_distance_threshold_px=15", "--vlac.placement.localization_timeout_s=4",
+            "--vlac.placement.ring_max_seat_clearance_px=45",
+            "--vlac.placement.ring_max_width_scale=1.8",
+            "--vlac.placement.ring_track_max_center_jump_scale=1.4",
+            "--vlac.placement.ring_track_min_iou=0.2",
         ])
         self.assertEqual(config.vlac.placement.center_distance_threshold_px, 15)
         self.assertEqual(config.vlac.placement.localization_timeout_s, 4)
+        self.assertEqual(config.vlac.placement.ring_max_seat_clearance_px, 45)
+        self.assertEqual(config.vlac.placement.ring_max_width_scale, 1.8)
+        self.assertEqual(config.vlac.placement.ring_track_max_center_jump_scale, 1.4)
+        self.assertEqual(config.vlac.placement.ring_track_min_iou, 0.2)
 
     def test_invalid_configuration_and_legacy_parameters(self):
         for kwargs in ({"confirm_samples": 1}, {"sample_interval_s": 0}, {"source_query": ""},
-                       {"center_distance_threshold_px": float("nan")}, {"localization_timeout_s": 0}):
+                       {"center_distance_threshold_px": float("nan")}, {"localization_timeout_s": 0},
+                       {"ring_max_seat_clearance_px": -1}, {"ring_max_width_scale": 1},
+                       {"ring_max_area_scale": float("nan")},
+                       {"ring_track_max_center_jump_scale": 1},
+                       {"ring_track_min_iou": 1},
+                       {"ring_track_max_aspect_change": 0},
+                       {"ring_reacquire_max_prev_distance_scale": 0},
+                       {"ring_reacquire_max_peg_distance_scale": 0},
+                       {"ring_min_blue_fraction": 1.1}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 PlacementConfig(**kwargs)
         self.assertEqual(PlacementConfig(relation="inside_on", center_pass_threshold=.4).relation, "inside_on")

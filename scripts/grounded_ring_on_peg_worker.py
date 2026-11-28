@@ -44,6 +44,29 @@ class StaticLayout:
     def exposed_peg_height(self) -> float:
         return max(1.0, self.seat_y - self.peg_top_y)
 
+    def peg_center_at(self, y: float) -> float:
+        """Estimate the peg axis x-coordinate at a pixel row."""
+        rows, cols = np.nonzero(self.peg_mask)
+        if rows.size < 10:
+            return self.peg_center_x
+        row_min = int(rows.min())
+        row_max = int(rows.max())
+        if row_max <= row_min:
+            return self.peg_center_x
+        row_centers = []
+        for row in range(row_min, row_max + 1):
+            cols_at_row = np.flatnonzero(self.peg_mask[row])
+            if cols_at_row.size:
+                row_centers.append((float(row), float(np.median(cols_at_row))))
+        if len(row_centers) < 10:
+            return self.peg_center_x
+        sample_rows, sample_xs = np.asarray(row_centers, dtype=np.float64).T
+        slope, intercept = np.polyfit(sample_rows, sample_xs, 1)
+        extrapolated = slope * float(y) + intercept
+        if not np.isfinite(extrapolated):
+            return self.peg_center_x
+        return float(extrapolated)
+
 
 def mask_to_xyxy(mask: np.ndarray) -> np.ndarray:
     rows, cols = np.nonzero(mask)
@@ -192,25 +215,40 @@ def analyze_geometry(
     center_tolerance_px: float,
     min_depth: float,
     seat_tolerance_px: float,
+    max_seat_clearance_px: float = 50.0,
 ) -> dict[str, float | bool | list[float]]:
     ring_cx, ring_cy = bbox_center(ring_bbox)
-    horizontal_offset = abs(ring_cx - layout.peg_center_x)
+    peg_center_at_ring = layout.peg_center_at(ring_cy)
+    horizontal_offset = abs(ring_cx - peg_center_at_ring)
     min_inserted_center_y = layout.peg_top_y + min_depth * layout.exposed_peg_height
     centered = horizontal_offset <= center_tolerance_px
-    inserted = bool(centered and ring_cy >= min_inserted_center_y)
+    peg_inside_ring_bbox = bool(
+        ring_bbox[0] <= peg_center_at_ring <= ring_bbox[2]
+    )
+    inserted = bool(
+        centered
+        and peg_inside_ring_bbox
+        and ring_cy >= min_inserted_center_y
+    )
     seat_clearance = float(ring_bbox[3] - layout.seat_y)
-    seated = bool(inserted and seat_clearance >= -seat_tolerance_px)
+    seat_clearance_ok = bool(
+        -seat_tolerance_px <= seat_clearance <= max_seat_clearance_px
+    )
+    seated = bool(inserted and seat_clearance_ok)
     return {
         "ring_bbox": [float(v) for v in ring_bbox],
         "ring_center": [ring_cx, ring_cy],
         "ring_bottom_y": float(ring_bbox[3]),
         "peg_center_x": layout.peg_center_x,
+        "peg_center_at_ring": peg_center_at_ring,
         "peg_top_y": layout.peg_top_y,
         "peg_width": layout.peg_width,
         "seat_y": layout.seat_y,
         "horizontal_offset": horizontal_offset,
         "min_inserted_center_y": min_inserted_center_y,
         "seat_clearance": seat_clearance,
+        "seat_clearance_ok": seat_clearance_ok,
+        "peg_inside_ring_bbox": peg_inside_ring_bbox,
         "centered": centered,
         "inserted": inserted,
         "seated": seated,
@@ -340,9 +378,32 @@ class GroundedRingOnPeg:
         self.center_tolerance_px = float(config.get("ring_center_tolerance_px", 10.0))
         self.min_depth = float(config.get("ring_min_depth", 0.20))
         self.seat_tolerance_px = float(config.get("ring_seat_tolerance_px", 8.0))
+        self.max_seat_clearance_px = float(
+            config.get("ring_max_seat_clearance_px", 50.0)
+        )
+        self.max_width_scale = float(config.get("ring_max_width_scale", 2.0))
+        self.max_area_scale = float(config.get("ring_max_area_scale", 3.0))
+        self.max_center_jump_scale = float(
+            config.get("ring_track_max_center_jump_scale", 1.5)
+        )
+        self.track_min_iou = float(config.get("ring_track_min_iou", 0.10))
+        self.max_aspect_change = float(
+            config.get("ring_track_max_aspect_change", 1.75)
+        )
+        self.reacquire_max_prev_distance_scale = float(
+            config.get("ring_reacquire_max_prev_distance_scale", 6.0)
+        )
+        self.reacquire_max_peg_distance_scale = float(
+            config.get("ring_reacquire_max_peg_distance_scale", 4.0)
+        )
+        self.min_blue_fraction = float(config.get("ring_min_blue_fraction", 0.20))
         self.generation = None
         self.episode_id = None
         self.static_layout: StaticLayout | None = None
+        self.ring_reference_width: float | None = None
+        self.ring_reference_area: int | None = None
+        self.previous_ring_mask: np.ndarray | None = None
+        self.previous_ring_bbox: np.ndarray | None = None
         self.last_detection = float("-inf")
         self.debug_dir = Path(config["debug_dir"]).expanduser() if config.get("debug_dir") else None
         if self.debug_dir is not None:
@@ -427,9 +488,53 @@ class GroundedRingOnPeg:
         masks_list, _, scores = self._segment_candidates(detections, rgb.shape)
         if not masks_list:
             return tracked, "sam2_tracking" if tracked is not None else "reacquiring"
+
+        reference_width = max(1.0, self.ring_reference_width or 1.0)
+        candidates = []
+        for mask, score in zip(masks_list, scores, strict=True):
+            if not self._ring_mask_is_plausible(mask):
+                continue
+            blue_fraction = self._ring_blue_fraction(rgb, mask)
+            if blue_fraction < self.min_blue_fraction:
+                continue
+            center = bbox_center(mask_to_xyxy(mask))
+            peg_distance = (
+                abs(center[0] - self.static_layout.peg_center_at(center[1]))
+                if self.static_layout is not None
+                else float("inf")
+            )
+            near_peg_vertically = (
+                self.static_layout is not None
+                and self.static_layout.peg_top_y - 2.0 * reference_width
+                <= center[1]
+                <= self.static_layout.seat_y + self.max_seat_clearance_px
+            )
+            near_peg = bool(
+                np.isfinite(peg_distance)
+                and peg_distance
+                <= self.reacquire_max_peg_distance_scale * reference_width
+                and near_peg_vertically
+            )
+            candidates.append(
+                {
+                    "mask": mask,
+                    "score": float(score),
+                    "center": center,
+                    "blue_fraction": blue_fraction,
+                    "near_peg": near_peg,
+                    "peg_distance": peg_distance,
+                }
+            )
+        target_candidates = [candidate for candidate in candidates if candidate["near_peg"]]
+        if target_candidates:
+            best = max(target_candidates, key=lambda candidate: candidate["score"])
+            return best["mask"], "detected_target"
+
         if tracked is not None:
             matched = []
-            for mask, score in zip(masks_list, scores, strict=True):
+            for candidate in candidates:
+                mask = candidate["mask"]
+                score = candidate["score"]
                 overlap = np.count_nonzero(mask & tracked) / max(1, np.count_nonzero(mask | tracked))
                 if overlap >= 0.25:
                     matched.append((overlap, mask, score))
@@ -437,8 +542,113 @@ class GroundedRingOnPeg:
                 best = max(matched, key=lambda item: item[0])
                 return best[1], "detected_and_tracked"
             return tracked, "sam2_tracking"
-        best_index = int(np.argmax(scores))
-        return masks_list[best_index], "detected"
+
+        previous_center = (
+            bbox_center(self.previous_ring_bbox)
+            if self.previous_ring_bbox is not None
+            else None
+        )
+        ranked_candidates = []
+        for candidate in candidates:
+            mask = candidate["mask"]
+            score = candidate["score"]
+            center = candidate["center"]
+            prev_distance = (
+                float(np.hypot(center[0] - previous_center[0], center[1] - previous_center[1]))
+                if previous_center is not None
+                else float("inf")
+            )
+            near_previous = (
+                np.isfinite(prev_distance)
+                and prev_distance
+                <= self.reacquire_max_prev_distance_scale * reference_width
+            )
+            peg_distance = candidate["peg_distance"]
+            near_peg = candidate["near_peg"]
+            if previous_center is not None and not (near_previous or near_peg):
+                continue
+            location_distance = min(prev_distance, peg_distance)
+            location_penalty = (
+                location_distance / reference_width
+                if np.isfinite(location_distance)
+                else 0.0
+            )
+            ranking = float(score) - 0.08 * location_penalty
+            ranked_candidates.append((ranking, mask, float(score)))
+        if not ranked_candidates:
+            return None, "candidate_rejected_location"
+        _, best_mask, _ = max(ranked_candidates, key=lambda item: item[0])
+        return best_mask, "detected_reacquired"
+
+    def _set_ring_reference(self, mask: np.ndarray) -> None:
+        bbox = mask_to_xyxy(mask)
+        self.ring_reference_width = max(1.0, float(bbox[2] - bbox[0]))
+        self.ring_reference_area = int(np.count_nonzero(mask))
+
+    def _ring_mask_is_plausible(self, mask: np.ndarray | None) -> bool:
+        if mask is None or not mask.any():
+            return False
+        if self.ring_reference_width is None or self.ring_reference_area is None:
+            return True
+        bbox = mask_to_xyxy(mask)
+        width = max(1.0, float(bbox[2] - bbox[0]))
+        area = int(np.count_nonzero(mask))
+        return bool(
+            width <= self.max_width_scale * self.ring_reference_width
+            and area <= self.max_area_scale * self.ring_reference_area
+        )
+
+    def _ring_blue_fraction(self, rgb: np.ndarray, mask: np.ndarray) -> float:
+        area = int(np.count_nonzero(mask))
+        if area == 0:
+            return 0.0
+        hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+        hue, saturation, value = cv2.split(hsv)
+        blue = (hue >= 85) & (hue <= 135) & (saturation >= 55) & (value >= 30)
+        return float(np.count_nonzero(blue & mask) / area)
+
+    def _ring_track_is_continuous(self, mask: np.ndarray) -> bool:
+        if self.previous_ring_mask is None or self.previous_ring_bbox is None:
+            return True
+        bbox = mask_to_xyxy(mask)
+        curr_cx, curr_cy = bbox_center(bbox)
+        prev_cx, prev_cy = bbox_center(self.previous_ring_bbox)
+        center_jump = float(np.hypot(curr_cx - prev_cx, curr_cy - prev_cy))
+        union = np.count_nonzero(mask | self.previous_ring_mask)
+        overlap = (
+            np.count_nonzero(mask & self.previous_ring_mask) / max(1, union)
+        )
+
+        curr_w, curr_h = bbox_size(bbox)
+        prev_w, prev_h = bbox_size(self.previous_ring_bbox)
+        curr_aspect = max(curr_w / curr_h, curr_h / curr_w)
+        prev_aspect = max(prev_w / prev_h, prev_h / prev_w)
+        aspect_change = max(
+            curr_aspect / max(1e-6, prev_aspect),
+            prev_aspect / max(1e-6, curr_aspect),
+        )
+        jump_limit = self.max_center_jump_scale * max(
+            1.0,
+            self.ring_reference_width or prev_w,
+        )
+        mismatch_votes = (
+            center_jump > jump_limit,
+            overlap < self.track_min_iou,
+            aspect_change > self.max_aspect_change,
+        )
+        return sum(mismatch_votes) < 2
+
+    def _remember_ring_track(self, mask: np.ndarray) -> None:
+        self.previous_ring_mask = np.array(mask, dtype=bool, copy=True)
+        self.previous_ring_bbox = mask_to_xyxy(mask)
+
+    def _reset_ring_track(self) -> None:
+        self.previous_ring_mask = None
+        self.previous_ring_bbox = None
+
+    def _reset_ring_reference(self) -> None:
+        self.ring_reference_width = None
+        self.ring_reference_area = None
 
     def infer(self, rgb, *, generation, sample_id, timestamp, verify, preserve_target=False, episode_id=None):
         started = time.monotonic()
@@ -446,6 +656,8 @@ class GroundedRingOnPeg:
             preserve = preserve_target and (episode_id is None or episode_id == self.episode_id)
             if not preserve:
                 self.static_layout = None
+                self._reset_ring_reference()
+            self._reset_ring_track()
             self.tracker.reset()
             self.generation, self.episode_id = generation, episode_id
             self.last_detection = float("-inf")
@@ -462,21 +674,62 @@ class GroundedRingOnPeg:
                     self.static_layout = layout
                     target_status = "detected"
                     if ring_mask is not None:
+                        self._set_ring_reference(ring_mask)
                         self.tracker.seed(rgb, ring_mask)
                         source_status = "detected"
                 else:
                     target_status = status
             else:
                 ring_mask = self.tracker.track(rgb)
-                source_status = "sam2_tracking" if ring_mask is not None else "reacquiring"
+                if ring_mask is not None and not self._ring_mask_is_plausible(ring_mask):
+                    ring_mask = None
+                    self.tracker.reset()
+                    source_status = "candidate_rejected_size"
+                elif (
+                    ring_mask is not None
+                    and self._ring_blue_fraction(rgb, ring_mask)
+                    < self.min_blue_fraction
+                ):
+                    ring_mask = None
+                    self.tracker.reset()
+                    source_status = "candidate_rejected_color"
+                elif ring_mask is not None and not self._ring_track_is_continuous(ring_mask):
+                    ring_mask = None
+                    self.tracker.reset()
+                    source_status = "candidate_rejected_identity"
+                else:
+                    source_status = "sam2_tracking" if ring_mask is not None else "reacquiring"
                 if (
                     ring_mask is None
                     or timestamp - self.last_detection >= self.config.get("redetect_interval_s", 2.0)
                 ):
                     self.last_detection = timestamp
-                    ring_mask, source_status = self._redetect_ring(rgb, ring_mask)
-                    if ring_mask is not None and source_status != "sam2_tracking":
-                        self.tracker.seed(rgb, ring_mask)
+                    candidate, candidate_status = self._redetect_ring(rgb, ring_mask)
+                    candidate_is_valid = (
+                        candidate is not None
+                        and self._ring_mask_is_plausible(candidate)
+                    )
+                    if candidate_is_valid:
+                        ring_mask = candidate
+                        source_status = candidate_status
+                        if candidate_status != "sam2_tracking":
+                            self.tracker.seed(rgb, ring_mask)
+                    elif ring_mask is not None:
+                        source_status = "sam2_tracking_candidate_rejected"
+                    else:
+                        ring_mask = None
+                        source_status = (
+                            "candidate_rejected_size"
+                            if candidate is not None
+                            else "reacquiring"
+                        )
+        ring_blue_fraction = (
+            self._ring_blue_fraction(rgb, ring_mask)
+            if ring_mask is not None and ring_mask.any()
+            else None
+        )
+        if ring_mask is not None and ring_mask.any():
+            self._remember_ring_track(ring_mask)
 
         result = {
             "type": "placement",
@@ -499,8 +752,14 @@ class GroundedRingOnPeg:
                 center_tolerance_px=self.center_tolerance_px,
                 min_depth=self.min_depth,
                 seat_tolerance_px=self.seat_tolerance_px,
+                max_seat_clearance_px=self.max_seat_clearance_px,
             )
             result.update(geometry)
+            result.update(
+                ring_reference_width_px=self.ring_reference_width,
+                ring_reference_area_px=self.ring_reference_area,
+                ring_blue_fraction=ring_blue_fraction,
+            )
             result["valid"] = True
             result["verdict"] = "success" if geometry["seated"] else "fail"
         if self.debug_dir is not None:

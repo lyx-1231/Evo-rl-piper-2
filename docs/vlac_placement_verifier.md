@@ -25,6 +25,15 @@ worker 在独立的 `grounded_sam2` 环境运行，不打开相机，不读取�
   --vlac.placement.confirm_s=2 \
   --vlac.placement.confirm_samples=3 \
   --vlac.placement.adjustment_grace_s=3 \
+  --vlac.placement.ring_max_seat_clearance_px=60 \
+  --vlac.placement.ring_max_width_scale=2.0 \
+  --vlac.placement.ring_max_area_scale=3.0 \
+  --vlac.placement.ring_track_max_center_jump_scale=1.5 \
+  --vlac.placement.ring_track_min_iou=0.10 \
+  --vlac.placement.ring_track_max_aspect_change=1.75 \
+  --vlac.placement.ring_reacquire_max_prev_distance_scale=6.0 \
+  --vlac.placement.ring_reacquire_max_peg_distance_scale=4.0 \
+  --vlac.placement.ring_min_blue_fraction=0.20 \
   --vlac.placement.localization_timeout_s=3 \
   --vlac.placement.alert_cooldown_s=5 \
   --vlac.placement.debug_dir=./outputs/placement_debug
@@ -46,6 +55,14 @@ Python 路径留空时寻找当前 conda 环境旁的 `grounded_sam2`。
 | `redetect_interval_s` | 跟踪期间重新运行 Grounding DINO 定位的间隔，丢失时立即尝试重定位 |
 | `confirm_samples` / `confirm_s` | 至少多少个有效新帧、覆盖多长时间，才确认通过或失败 |
 | `adjustment_grace_s` | 从 VLAC 触发起，最早允许输出偏移失败提示的时间 |
+| `ring_max_seat_clearance_px` | ring-on-peg 模式允许的最大座面下方余量 |
+| `ring_max_width_scale` / `ring_max_area_scale` | 当前圆环掩膜相对 episode 初始尺寸允许的最大放大倍数 |
+| `ring_track_max_center_jump_scale` | 相邻跟踪中心跳变上限，按初始圆环宽度缩放 |
+| `ring_track_min_iou` | 相邻圆环掩膜允许的最小 IoU |
+| `ring_track_max_aspect_change` | 相邻圆环掩膜宽高比允许的最大变化倍数 |
+| `ring_reacquire_max_prev_distance_scale` | 丢失后新候选距上一有效圆环的最大距离，按圆环宽度缩放 |
+| `ring_reacquire_max_peg_distance_scale` | 丢失后新候选距目标柱子的最大水平距离，按圆环宽度缩放 |
+| `ring_min_blue_fraction` | 圆环掩膜中蓝色像素的最低占比 |
 | `localization_timeout_s` | 持续得不到有效中心时，多久后提示人工检查 |
 | `alert_cooldown_s` | 重复人工干预文字的最短间隔，不暂停检测 |
 | `max_result_age_s` | 允许的最大结果延迟，默认 5 秒 |
@@ -61,6 +78,22 @@ Python 路径留空时寻找当前 conda 环境旁的 `grounded_sam2`。
 本地 SAM 2 需要支持 `add_new_frame` 和 `infer_single_frame` 流式接口；当前已配置仓库具备这些接口。
 Grounding DINO 的 BERT 文本编码器也需要可读取的缓存。
 不需要向 Evo-RL 环境安装 Grounded SAM 依赖。
+
+`ring_on_peg` 模式要求圆环掩膜中心接近柱心、中心进入柱子下部，并且
+`-ring_seat_tolerance_px <= seat_clearance <= ring_max_seat_clearance_px`。
+柱心使用静态柱子掩膜拟合出的倾斜轴线，并在圆环中心所在图像高度计算，
+避免用整根柱子的固定 median x 比较时，把柱子底部已经套好的圆环误判为偏移。
+ring-on-peg 任务默认要求圆环中心至少进入暴露柱高的 75%，且圆环底部不低于
+座面参考线（`ring_seat_tolerance_px=0`）。成功还必须连续满足至少 4 个新帧、
+覆盖 3 秒；圆环在夹爪中短暂悬停不能触发成功。
+圆环框宽度或掩膜面积相对 episode 初始圆环突然放大超过配置倍数时，
+该帧会退回 `reacquiring`，不能用于成功或失败确认。每帧还会结合中心跳变、
+相邻掩膜 IoU 和宽高比变化检查跟踪是否仍是同一个圆环；三项中至少两项异常时，
+丢弃当前轨迹并立即重新运行 Grounding DINO。正常跟踪期间仍按
+`redetect_interval_s` 周期执行身份校验。DINO 候选还必须通过蓝色像素比例和位置门控；
+柱子座面附近的合法蓝环候选优先于已经漂移到桌面其他蓝色物体上的旧轨迹。VLAC 触发前，SAM2
+仍可依据通过尺寸校验的稳定 `seated=True` 独立确认 placement success，
+但不会独立输出放置失败。
 
 ## 通俗原理
 

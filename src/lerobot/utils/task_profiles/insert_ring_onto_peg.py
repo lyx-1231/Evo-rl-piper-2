@@ -57,9 +57,20 @@ PLACEMENT_DEFAULTS: dict[str, Any] = {
     "box_threshold": 0.20,
     "text_threshold": 0.25,
     "ring_center_tolerance_px": 10.0,
-    "ring_min_depth": 0.20,
-    "ring_seat_tolerance_px": 8.0,
+    "ring_min_depth": 0.75,
+    "ring_seat_tolerance_px": 0.0,
+    "ring_max_seat_clearance_px": 60.0,
+    "ring_max_width_scale": 2.0,
+    "ring_max_area_scale": 3.0,
+    "ring_track_max_center_jump_scale": 1.5,
+    "ring_track_min_iou": 0.10,
+    "ring_track_max_aspect_change": 1.75,
+    "ring_reacquire_max_prev_distance_scale": 6.0,
+    "ring_reacquire_max_peg_distance_scale": 4.0,
+    "ring_min_blue_fraction": 0.20,
     "ring_stability_px": 8.0,
+    "confirm_samples": 4,
+    "confirm_s": 3.0,
 }
 
 # Faster VLAC stall detection defaults for the ring-on-peg task.
