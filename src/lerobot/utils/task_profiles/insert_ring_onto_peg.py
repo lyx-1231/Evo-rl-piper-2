@@ -20,7 +20,8 @@ DEFAULT_TASK = "Insert the ring onto the peg."
 
 FAILURE_REASONS = frozenset(
     {
-        "RING_GRASP_OR_INSERT_FAILED",
+        "RING_ON_TABLE_UNINSERTED",
+        "RING_ON_OR_AGAINST_BASE",
         "NO_CLEAR_FAILURE",
         "UNCERTAIN_FAILURE",
     }
@@ -28,20 +29,30 @@ FAILURE_REASONS = frozenset(
 
 RECOVERY_LANGUAGES: dict[str, str] = {
     "REGRASP_RING_AND_INSERT_ONTO_PEG": (
-        "Align the gripper above the ring, grasp the ring, and insert it onto the peg."
+        "Align the gripper above the ring on the table, grasp the ring, and insert it onto the peg."
+    ),
+    "GRASP_RING_AVOID_BASE_AND_INSERT_ONTO_PEG": (
+        "Grasp the ring from the side away from the base and peg to avoid collision, lift it, and insert it onto the peg."
     ),
 }
 
 REASON_TO_LANGUAGE: dict[str, str] = {
-    "RING_GRASP_OR_INSERT_FAILED": "REGRASP_RING_AND_INSERT_ONTO_PEG",
+    "RING_ON_TABLE_UNINSERTED": "REGRASP_RING_AND_INSERT_ONTO_PEG",
+    "RING_ON_OR_AGAINST_BASE": "GRASP_RING_AVOID_BASE_AND_INSERT_ONTO_PEG",
 }
 
 RECOVERY_LANGUAGE_CHOICES: dict[int, tuple[str, str]] = {
-    1: ("RING_GRASP_OR_INSERT_FAILED", "REGRASP_RING_AND_INSERT_ONTO_PEG"),
+    1: ("RING_ON_TABLE_UNINSERTED", "REGRASP_RING_AND_INSERT_ONTO_PEG"),
+    2: ("RING_ON_OR_AGAINST_BASE", "GRASP_RING_AVOID_BASE_AND_INSERT_ONTO_PEG"),
 }
 
 RECOVERY_EXPECTATIONS: dict[str, dict[str, Any]] = {
     "REGRASP_RING_AND_INSERT_ONTO_PEG": {
+        "expectation": "RING_INSERTED_ON_PEG",
+        "description": "The ring is inserted onto the peg and seated on the base.",
+        "requires_sam2": True,
+    },
+    "GRASP_RING_AVOID_BASE_AND_INSERT_ONTO_PEG": {
         "expectation": "RING_INSERTED_ON_PEG",
         "description": "The ring is inserted onto the peg and seated on the base.",
         "requires_sam2": True,
@@ -54,12 +65,15 @@ FALLBACK_RECOVERY_EXPECTATION: dict[str, Any] = {
     "requires_sam2": True,
 }
 
-SAM2_MISALIGNED_OVERRIDE: dict[str, str] = {
-    "failure_reason_id": "RING_GRASP_OR_INSERT_FAILED",
-    "recovery_language_id": "REGRASP_RING_AND_INSERT_ONTO_PEG",
+# Only override when VLM failed to detect a concrete failure, preserving VLM's
+# distinction between open-table (1) vs on/against-base (2).
+SAM2_MISALIGNED_OVERRIDE: dict[str, Any] = {
+    "failure_reason_id": "RING_ON_OR_AGAINST_BASE",
+    "recovery_language_id": "GRASP_RING_AVOID_BASE_AND_INSERT_ONTO_PEG",
+    "only_if_no_failure": True,
     "evidence": (
-        "SAM2 已检测到圆环未稳定套入柱子底座；按几何验证结果判定为圆环抓取或插入失败，"
-        "需要重新对准抓取圆环并插入柱子。"
+        "SAM2 已检测到圆环未稳定套入柱子底座，而 VLM 未检出具体失败；按几何验证结果兜底判定为"
+        "圆环位于底座上或紧贴底座且未套入柱子，需从远离底座一侧避障抓取并插入柱子。"
     ),
 }
 

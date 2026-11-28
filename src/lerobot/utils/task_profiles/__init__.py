@@ -24,7 +24,7 @@ class TaskProfile:
     fallback_expectation: dict[str, Any]
     placement_defaults: dict[str, Any] = field(default_factory=dict)
     vlac_defaults: dict[str, Any] = field(default_factory=dict)
-    sam2_misaligned_override: dict[str, str] | None = None
+    sam2_misaligned_override: dict[str, Any] | None = None
 
     @property
     def choice_keys(self) -> set[str]:

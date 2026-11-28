@@ -567,6 +567,12 @@ class RecoveryVLMMonitor:
         override = self.task_profile.sam2_misaligned_override
         if not override:
             return result
+        if (
+            override.get("only_if_no_failure")
+            and result.get("failure_detected") is True
+            and result.get("recovery_language_id") in self.task_profile.recovery_languages
+        ):
+            return result
 
         constrained = dict(result)
         constrained["failure_detected"] = True
@@ -908,6 +914,16 @@ class RecoveryVLMMonitor:
                 event.update(result)
                 event["inference_s"] = round(time.monotonic() - started_t, 3)
                 recovery_language_id = result.get("recovery_language_id")
+                choice_num = next(
+                    (
+                        choice
+                        for choice, (_, lang_id) in self.task_profile.language_choices.items()
+                        if lang_id == recovery_language_id
+                    ),
+                    None,
+                )
+                if not is_completion and self.task_profile.profile_id != DEFAULT_TASK_PROFILE:
+                    event["choice"] = choice_num
                 if not is_completion and recovery_language_id in self.task_profile.recovery_languages:
                     with self._write_lock:
                         self._latest_label = {
@@ -943,7 +959,31 @@ class RecoveryVLMMonitor:
                     )
                 else:
                     log_result = LOGGER.warning if result["failure_detected"] else LOGGER.info
-                    if self.expectation_switch:
+                    if self.task_profile.profile_id != DEFAULT_TASK_PROFILE:
+                        if self.expectation_switch:
+                            log_result(
+                                "Recovery VLM episode=%s provider=%s: choice=%s, judgment=%s, recovery_id=%s, "
+                                "expectation=%s, evidence=%s",
+                                job["episode_index"],
+                                self.config.provider,
+                                choice_num,
+                                result["failure_reason_id"],
+                                result["recovery_language_id"],
+                                result.get("expectation"),
+                                str(result["evidence"]).replace("\n", " "),
+                            )
+                        else:
+                            log_result(
+                                "Recovery VLM episode=%s provider=%s: choice=%s, judgment=%s, recovery_id=%s, "
+                                "evidence=%s",
+                                job["episode_index"],
+                                self.config.provider,
+                                choice_num,
+                                result["failure_reason_id"],
+                                result["recovery_language_id"],
+                                str(result["evidence"]).replace("\n", " "),
+                            )
+                    elif self.expectation_switch:
                         log_result(
                             "Recovery VLM episode=%s provider=%s: judgment=%s, recovery_id=%s, "
                             "expectation=%s, evidence=%s",
