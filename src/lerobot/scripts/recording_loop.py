@@ -1283,11 +1283,13 @@ def record_loop(
                         )
                         selected_recovery_label = None
                         if recovery_language_labeling_source == "human":
+                            choice_summary = ", ".join(
+                                f"{choice}={lang_id}"
+                                for choice, (_, lang_id) in sorted(recovery_language_choices.items())
+                            )
                             logging.warning(
-                                "Manual recovery started. Select recovery language: "
-                                "1=GRASP_KETTLE_FROM_ABOVE_AND_PLACE_ON_PLATE, "
-                                "2=UPRIGHT_KETTLE_THEN_GRASP_AND_PLACE, "
-                                "3=REGRASP_KETTLE_AND_CENTER_ON_PLATE."
+                                "Manual recovery started. Select recovery language: %s.",
+                                choice_summary,
                             )
                         elif recovery_language_labeling_source == "auto":
                             selected_recovery_label = (
@@ -1305,8 +1307,16 @@ def record_loop(
                         and selected_recovery_label is None
                         and not isinstance(pending_choice, dict)
                     ):
+                        sorted_keys = [str(k) for k in sorted(recovery_language_choices)]
+                        if len(sorted_keys) == 1:
+                            key_hint = sorted_keys[0]
+                        elif len(sorted_keys) == 2:
+                            key_hint = f"{sorted_keys[0]} or {sorted_keys[1]}"
+                        else:
+                            key_hint = f"{', '.join(sorted_keys[:-1])}, or {sorted_keys[-1]}"
                         logging.warning(
-                            "Recovery language is not selected. Press 1, 2, or 3 before pressing 'i' again."
+                            "Recovery language is not selected. Press %s before pressing 'i' again.",
+                            key_hint,
                         )
                     else:
                         if recovery_language_labeling_enabled:

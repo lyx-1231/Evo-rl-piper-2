@@ -1,12 +1,13 @@
 """Insert-ring-onto-peg task profile.
 
-VLAC progress monitoring works directly with a task-specific reference video/images.
+VLAC progress monitoring works with a task-specific reference video/images.
 SAM2 verification uses the dedicated online ring-on-peg worker
 (`scripts/grounded_ring_on_peg_worker.py`) based on static peg/base geometry and
 ring tracking.
 
-Recovery languages, VLM diagnosis prompts, and local expectations are intentionally
-left extensible (not hardcoded) so they can be refined after experiments.
+Recovery diagnosis uses a single recovery primitive covering uninserted/dropped
+ring states (`RING_GRASP_OR_INSERT_FAILED` -> `REGRASP_RING_AND_INSERT_ONTO_PEG`)
+together with VLM failure verification (`NO_CLEAR_FAILURE` / `UNCERTAIN_FAILURE`).
 """
 
 from __future__ import annotations
@@ -17,22 +18,35 @@ from typing import Any
 PROFILE_ID = "insert_ring_onto_peg"
 DEFAULT_TASK = "Insert the ring onto the peg."
 
-# TODO: Populate concrete failure reasons, recovery languages, choices, and
-# expectations after experimental validation on the ring-on-peg task.
 FAILURE_REASONS = frozenset(
     {
+        "RING_GRASP_OR_INSERT_FAILED",
         "NO_CLEAR_FAILURE",
         "UNCERTAIN_FAILURE",
     }
 )
 
-RECOVERY_LANGUAGES: dict[str, str] = {}
+RECOVERY_LANGUAGES: dict[str, str] = {
+    "REGRASP_RING_AND_INSERT_ONTO_PEG": (
+        "Align the gripper above the ring, grasp the ring, and insert it onto the peg."
+    ),
+}
 
-REASON_TO_LANGUAGE: dict[str, str] = {}
+REASON_TO_LANGUAGE: dict[str, str] = {
+    "RING_GRASP_OR_INSERT_FAILED": "REGRASP_RING_AND_INSERT_ONTO_PEG",
+}
 
-RECOVERY_LANGUAGE_CHOICES: dict[int, tuple[str, str]] = {}
+RECOVERY_LANGUAGE_CHOICES: dict[int, tuple[str, str]] = {
+    1: ("RING_GRASP_OR_INSERT_FAILED", "REGRASP_RING_AND_INSERT_ONTO_PEG"),
+}
 
-RECOVERY_EXPECTATIONS: dict[str, dict[str, Any]] = {}
+RECOVERY_EXPECTATIONS: dict[str, dict[str, Any]] = {
+    "REGRASP_RING_AND_INSERT_ONTO_PEG": {
+        "expectation": "RING_INSERTED_ON_PEG",
+        "description": "The ring is inserted onto the peg and seated on the base.",
+        "requires_sam2": True,
+    },
+}
 
 FALLBACK_RECOVERY_EXPECTATION: dict[str, Any] = {
     "expectation": "RING_INSERTED_ON_PEG",
@@ -40,8 +54,14 @@ FALLBACK_RECOVERY_EXPECTATION: dict[str, Any] = {
     "requires_sam2": True,
 }
 
-# Leave None until recovery languages are finalized for this task.
-SAM2_MISALIGNED_OVERRIDE: dict[str, str] | None = None
+SAM2_MISALIGNED_OVERRIDE: dict[str, str] = {
+    "failure_reason_id": "RING_GRASP_OR_INSERT_FAILED",
+    "recovery_language_id": "REGRASP_RING_AND_INSERT_ONTO_PEG",
+    "evidence": (
+        "SAM2 已检测到圆环未稳定套入柱子底座；按几何验证结果判定为圆环抓取或插入失败，"
+        "需要重新对准抓取圆环并插入柱子。"
+    ),
+}
 
 _RING_ON_PEG_WORKER = str(
     Path(__file__).resolve().parents[4] / "scripts" / "grounded_ring_on_peg_worker.py"
@@ -54,6 +74,8 @@ PLACEMENT_DEFAULTS: dict[str, Any] = {
     "base_query": "white rectangular base",
     "worker_path": _RING_ON_PEG_WORKER,
     "prepare_interval_s": 1.0,
+    "confirm_s": 3.0,
+    "confirm_samples": 4,
     "box_threshold": 0.20,
     "text_threshold": 0.25,
     "ring_center_tolerance_px": 10.0,
@@ -69,8 +91,6 @@ PLACEMENT_DEFAULTS: dict[str, Any] = {
     "ring_reacquire_max_peg_distance_scale": 4.0,
     "ring_min_blue_fraction": 0.20,
     "ring_stability_px": 8.0,
-    "confirm_samples": 4,
-    "confirm_s": 3.0,
 }
 
 # Faster VLAC stall detection defaults for the ring-on-peg task.

@@ -65,8 +65,13 @@ class TaskProfileRegistryTest(unittest.TestCase):
 
     def test_insert_ring_profile_placement_defaults_and_cli_override(self):
         profile = get_task_profile("insert_ring_onto_peg")
-        self.assertFalse(profile.has_recovery_vocabulary())
-        self.assertIsNone(profile.sam2_misaligned_override)
+        self.assertTrue(profile.has_recovery_vocabulary())
+        self.assertEqual(profile.choice_keys, {"1"})
+        self.assertEqual(
+            profile.language_choices,
+            {1: ("RING_GRASP_OR_INSERT_FAILED", "REGRASP_RING_AND_INSERT_ONTO_PEG")},
+        )
+        self.assertIsNotNone(profile.sam2_misaligned_override)
 
         cfg = PlacementConfig(enable=True)
         apply_task_profile_to_placement_config(cfg, profile, default_config=PlacementConfig())
@@ -147,7 +152,79 @@ class TaskProfileRegistryTest(unittest.TestCase):
         self.assertEqual(kettle_out["recovery_language_id"], "REGRASP_KETTLE_AND_CENTER_ON_PLATE")
 
         ring_out = ring_monitor._apply_detector_constraints(job, raw)
-        self.assertEqual(ring_out, raw)
+        self.assertEqual(ring_out["failure_reason_id"], "RING_GRASP_OR_INSERT_FAILED")
+        self.assertEqual(ring_out["recovery_language_id"], "REGRASP_RING_AND_INSERT_ONTO_PEG")
+        self.assertTrue(ring_out["failure_detected"])
+        self.assertEqual(ring_out["detector_override"], "sam2_placement_misaligned")
+
+    def test_insert_ring_vlm_prompt_parse_and_keyboard_choice(self):
+        scripts_dir = str(Path(__file__).resolve().parents[2] / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from recovery_vlm_single_image import build_intervention_prompt, parse_result
+        from lerobot.utils.control_utils import TTYKeyboardListener
+
+        prompt = build_intervention_prompt(
+            "Insert the ring onto the peg.",
+            "vlac_stalled",
+            "",
+            task_profile="insert_ring_onto_peg",
+        )
+        self.assertIn("RING_GRASP_OR_INSERT_FAILED", prompt)
+        self.assertIn("REGRASP_RING_AND_INSERT_ONTO_PEG", prompt)
+        self.assertNotIn("KETTLE_TIPPED_OVER", prompt)
+
+        ring_json = (
+            '{"objects":[{"name":"圆环","location":"桌面中部","state":"未套入柱子"}],'
+            '"spatial_relations":["圆环在底座旁边"],'
+            '"failure_detected":true,"failure_reason_id":"RING_GRASP_OR_INSERT_FAILED",'
+            '"recovery_language_id":"REGRASP_RING_AND_INSERT_ONTO_PEG",'
+            '"confidence":0.92,"evidence":"圆环在桌面未套入柱子"}'
+        )
+        parsed = parse_vlm_json(ring_json, task_profile="insert_ring_onto_peg")
+        self.assertTrue(parsed["failure_detected"])
+        self.assertEqual(parsed["recovery_language_id"], "REGRASP_RING_AND_INSERT_ONTO_PEG")
+        parsed_single = parse_result(ring_json, task_profile="insert_ring_onto_peg")
+        self.assertEqual(parsed_single["recovery_language_id"], "REGRASP_RING_AND_INSERT_ONTO_PEG")
+
+        no_fail_json = (
+            '{"objects":[{"name":"圆环","location":"底座中央","state":"已套入柱子"}],'
+            '"spatial_relations":["柱子穿过圆环中心"],'
+            '"failure_detected":false,"failure_reason_id":"NO_CLEAR_FAILURE",'
+            '"recovery_language_id":null,"confidence":0.95,"evidence":"圆环已套在柱子底部"}'
+        )
+        parsed_ok = parse_vlm_json(no_fail_json, task_profile="insert_ring_onto_peg")
+        self.assertFalse(parsed_ok["failure_detected"])
+        self.assertIsNone(parsed_ok["recovery_language_id"])
+
+        # Keyboard listener in ring-on-peg profile accepts '1' and ignores '2'/'3'.
+        events = {
+            "exit_early": False,
+            "rerecord_episode": False,
+            "stop_recording": False,
+            "toggle_intervention": False,
+            "request_recovery": False,
+            "return_to_original": False,
+            "episode_outcome": None,
+            "recovery_language_choice": None,
+            "recovery_outcome_choice": None,
+        }
+        listener = TTYKeyboardListener(
+            events=events,
+            intervention_toggle_key="i",
+            episode_success_key="s",
+            episode_failure_key="f",
+            recovery_language_labeling_enabled=True,
+            task_profile="insert_ring_onto_peg",
+        )
+        listener._handle_key("2")
+        self.assertIsNone(events["recovery_language_choice"])
+        listener._handle_key("1")
+        self.assertIsNotNone(events["recovery_language_choice"])
+        self.assertEqual(
+            events["recovery_language_choice"]["recovery_language_id"],
+            "REGRASP_RING_AND_INSERT_ONTO_PEG",
+        )
 
     def test_parse_vlm_json_kettle_unchanged(self):
         payload = (

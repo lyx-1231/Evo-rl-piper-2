@@ -245,6 +245,59 @@ confidence 是所选诊断的自评置信度，不是经过校准的概率。
 """
 
 
+RING_ON_PEG_TRIGGERS = {
+    "none": "没有检测器上下文。按下述单图恢复分类约定判断当前可见状态。",
+    "vlac_stalled": "外部 VLAC 已判断任务长期无明显进展；结合当前圆环、白色竖直柱子、白色底座和夹爪的可见位置关系分类。",
+    "sam2_placement_misaligned": "外部 SAM2 已报告圆环未稳定套入柱子底座；结合当前画面核验圆环是否未套入柱子。",
+    "sam2_tracking_lost": "外部 SAM2 丢失圆环跟踪；定位丢失本身不能直接证明失败，请依据当前画面可见状态判断。",
+}
+
+
+def _build_ring_on_peg_prompt(
+    task: str,
+    trigger: str,
+    context: str,
+    vocab: dict[str, Any],
+) -> str:
+    return f"""你是机器人单张 head 相机图像的场景诊断器。只输入一张当前图像。
+任务：{task}
+外部触发信息：{RING_ON_PEG_TRIGGERS.get(trigger, trigger)}
+用户补充上下文（可为空）：{context}
+先观察可见物体，重点定位蓝色圆环、白色竖直柱子、白色长方形底座、机械臂夹爪；
+描述它们在画面中的大致位置，圆环是否已经套在白色柱子上并落座在白色底座表面，
+以及圆环是否停留在桌面、底座边缘或被夹爪夹持/掉落。无法看清要明确说明，不得虚构物体或状态。
+位置仅用图像左/中/右、上/中/下等定性描述；画面上方不等于物理高度更高。
+
+本任务采用以下固定的单图恢复分类约定：依据当前可见状态判断是否需要触发恢复动作，
+不要求从单图重建之前的抓取或插入过程。
+按以下规则选择固定失败原因和恢复 ID：
+1. RING_GRASP_OR_INSERT_FAILED -> REGRASP_RING_AND_INSERT_ONTO_PEG。
+   只要当前图像确认圆环明显没有完整套入白色柱子并落座在底座上，就选择本类。
+   包括但不限于：
+   - 圆环仍在桌面上（无论之前是否尝试抓取，或插偏后掉落在桌面或底座边缘）；
+   - 圆环停留在底座外部、柱子旁，或虽被夹爪夹持但明显未套入柱子底座。
+   如果外部 SAM2 已报告圆环未稳定套入柱子底座，且画面不能明确证明圆环已完整套入柱子底部，
+   必须选择本类，不能用 NO_CLEAR_FAILURE 覆盖 SAM2 的几何判定。
+2. NO_CLEAR_FAILURE：只有在图像中明确看到圆环已经完整套在白色竖直柱子上，
+   且平稳落座在白色底座表面（柱子从圆环中心孔穿出），才选择本类。
+   不能因为夹爪松开、机械臂静止或圆环只是靠近底座边缘，就推断任务已完成。
+3. UNCERTAIN_FAILURE：仅在机械臂/夹爪严重遮挡柱子和圆环区域、或画面模糊导致
+   连圆环是否已经套入柱子都无法判断时使用。
+
+第 1 类 failure_detected=true；后两类 failure_detected=false 且 recovery_language_id=null。
+evidence 必须说明圆环当前位于桌面/底座旁还是已套在柱子底部，并对应上述分类规则。
+固定英文指令（只能选择 ID，不要改写）：
+{json.dumps(vocab["recovery_languages"], ensure_ascii=False)}
+只输出一个 JSON 对象，无 Markdown。描述用简短中文，最多列出 4 个关键物体和 3 条位置关系。
+格式：
+{{"objects":[{{"name":"圆环","location":"画面位置","state":"可见状态"}}],
+"spatial_relations":["物体之间的可见关系"],
+"failure_detected":false,"failure_reason_id":"UNCERTAIN_FAILURE",
+"recovery_language_id":null,"confidence":0.5,"evidence":"关键可见证据及缺失信息"}}
+confidence 是所选诊断的自评置信度，不是经过校准的概率。
+"""
+
+
 def build_intervention_prompt(
     task: str,
     trigger: str,
@@ -262,25 +315,28 @@ def build_intervention_prompt(
                 f"Define RECOVERY_LANGUAGES in src/lerobot/utils/task_profiles/{task_profile}.py "
                 "before enabling Recovery VLM diagnosis."
             )
-        reason_mapping = "\n".join(
-            f"- {reason_id} -> {lang_id}: {vocab['recovery_languages'][lang_id]}"
-            for reason_id, lang_id in vocab["reason_to_language"].items()
-        )
-        prompt = (
-            "你是机器人单张 head 相机图像的场景诊断器。只输入一张当前图像。\n"
-            f"任务：{task}\n"
-            f"外部触发信息：{TRIGGERS.get(trigger, trigger)}\n"
-            f"用户补充上下文（可为空）：{context}\n"
-            "请根据当前可见状态判断是否存在失败，并从以下固定失败原因和恢复语言中选择：\n"
-            f"{reason_mapping}\n"
-            "- 无明显失败：NO_CLEAR_FAILURE（failure_detected=false, recovery_language_id=null）\n"
-            "- 无法确认：UNCERTAIN_FAILURE（failure_detected=false, recovery_language_id=null）\n"
-            "只输出一个 JSON 对象，无 Markdown。格式：\n"
-            '{"objects":[{"name":"物体","location":"画面位置","state":"可见状态"}],'
-            '"spatial_relations":["物体之间的可见关系"],'
-            '"failure_detected":false,"failure_reason_id":"UNCERTAIN_FAILURE",'
-            '"recovery_language_id":null,"confidence":0.5,"evidence":"关键可见证据及缺失信息"}\n'
-        )
+        if task_profile == "insert_ring_onto_peg":
+            prompt = _build_ring_on_peg_prompt(task, trigger, context, vocab)
+        else:
+            reason_mapping = "\n".join(
+                f"- {reason_id} -> {lang_id}: {vocab['recovery_languages'][lang_id]}"
+                for reason_id, lang_id in vocab["reason_to_language"].items()
+            )
+            prompt = (
+                "你是机器人单张 head 相机图像的场景诊断器。只输入一张当前图像。\n"
+                f"任务：{task}\n"
+                f"外部触发信息：{TRIGGERS.get(trigger, trigger)}\n"
+                f"用户补充上下文（可为空）：{context}\n"
+                "请根据当前可见状态判断是否存在失败，并从以下固定失败原因和恢复语言中选择：\n"
+                f"{reason_mapping}\n"
+                "- 无明显失败：NO_CLEAR_FAILURE（failure_detected=false, recovery_language_id=null）\n"
+                "- 无法确认：UNCERTAIN_FAILURE（failure_detected=false, recovery_language_id=null）\n"
+                "只输出一个 JSON 对象，无 Markdown。格式：\n"
+                '{"objects":[{"name":"物体","location":"画面位置","state":"可见状态"}],'
+                '"spatial_relations":["物体之间的可见关系"],'
+                '"failure_detected":false,"failure_reason_id":"UNCERTAIN_FAILURE",'
+                '"recovery_language_id":null,"confidence":0.5,"evidence":"关键可见证据及缺失信息"}\n'
+            )
         if not include_expectation:
             return prompt
         expectation_lines = "\n".join(
