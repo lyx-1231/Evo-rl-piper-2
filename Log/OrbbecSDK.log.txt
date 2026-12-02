@@ -116614,3 +116614,122 @@
 [11/28 20:17:38.855093][info][1133362][SensorBase.cpp:53] [CP9KB5300059] SensorBase is destroyed
 [11/28 20:17:38.856573][info][1133362][ObLibuvcDevicePort.cpp:87] uvc_close done.
 [11/28 20:17:38.856575][info][1133362][ObLibuvcDevicePort.cpp:88] ~ObLibuvcDevicePort done
+[12/01 10:53:12.311653][info][1523170][HostTimestampProvider.cpp:36] Update clock type to: realtime(0)
+[12/01 10:53:12.610803][info][1523170][LinuxUsbPal.cpp:334] Create PollingDeviceWatcher!
+[12/01 10:53:12.610817][info][1523170][DeviceManager.cpp:25] Current found device(s): (2)
+[12/01 10:53:12.610819][info][1523170][DeviceManager.cpp:34] 	- Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300030, Connection: USB3.2
+[12/01 10:53:12.610819][info][1523170][DeviceManager.cpp:34] 	- Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300059, Connection: USB3.2
+[12/01 10:53:12.610821][info][1523170][DeviceManager.cpp:463] Enable net device enumeration: true
+[12/01 10:53:13.613180][info][1523170][DeviceManager.cpp:25] Current device(s) list: (2)
+[12/01 10:53:13.613193][info][1523170][DeviceManager.cpp:34] 	- Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300030, Connection: USB3.2
+[12/01 10:53:13.613193][info][1523170][DeviceManager.cpp:34] 	- Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300059, Connection: USB3.2
+[12/01 10:53:13.613760][info][1523170][G330Device.cpp:630] UVCAutoRebootOnFault=true for device: Gemini 336
+[12/01 10:53:13.614485][info][1523170][DeviceBase.cpp:742] key: AppSlot,value:2
+[12/01 10:53:13.614486][info][1523170][DeviceBase.cpp:742] key: HwType,value:R1
+[12/01 10:53:13.614487][info][1523170][DeviceBase.cpp:742] key: HwVer,value:V1.1
+[12/01 10:53:13.614487][info][1523170][DeviceBase.cpp:742] key: IspFwVer,value:20241125
+[12/01 10:53:13.614487][info][1523170][DeviceBase.cpp:742] key: IspNeedVer,value:20241125
+[12/01 10:53:13.614488][info][1523170][DeviceBase.cpp:742] key: PresetVer,value:1.1.9
+[12/01 10:53:13.769275][warning][1523170][PropertyServer.cpp:55] [CP9KB5300030] Property not found to register callback, propertyId: 5525
+[12/01 10:53:13.769299][warning][1523170][PropertyServer.cpp:55] [CP9KB5300030] Property not found to register callback, propertyId: 277
+[12/01 10:53:13.769399][warning][1523170][PropertyConfigHandler.hpp:53] Unsupported property '223', skipping getting, return nullvalue
+[12/01 10:53:13.775702][warning][1523170][PropertyConfigHandler.hpp:95] Exporting property '190' while stream is not active; the value may differ from what will be applied after streaming starts
+[12/01 10:53:13.776862][warning][1523170][PresetHandler.cpp:337] Exporting ROI property '1061' while stream is not active; the value may differ from what will be applied after streaming starts
+[12/01 10:53:13.777417][warning][1523170][PresetHandler.cpp:710] Exporting disparity search properties while stream is not active; the values may differ from what will be applied after streaming starts
+[12/01 10:53:13.778138][warning][1523170][PropertyConfigHandler.hpp:53] Unsupported property '5525', skipping getting, return nullvalue
+[12/01 10:53:13.796574][warning][1523170][PropertyConfigHandler.hpp:95] Exporting property '189' while stream is not active; the value may differ from what will be applied after streaming starts
+[12/01 10:53:13.797317][warning][1523170][PropertyConfigHandler.hpp:53] Unsupported property '259', skipping getting, return nullvalue
+[12/01 10:53:13.797320][warning][1523170][PropertyConfigHandler.hpp:53] Unsupported property '277', skipping getting, return nullvalue
+[12/01 10:53:13.797470][warning][1523170][PresetHandler.cpp:337] Exporting ROI property '1060' while stream is not active; the value may differ from what will be applied after streaming starts
+[12/01 10:53:13.797574][info][1523170][DeviceManager.cpp:200] Device created successfully! Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300030 FW: 1.4.60
+[12/01 10:53:13.797865][info][1523170][Pipeline.cpp:54] [CP9KB5300030] Pipeline created with device: {name: Gemini 336, sn: CP9KB5300030}, @0x57A60536A0A0
+[12/01 10:53:13.798054][info][1523170][Pipeline.cpp:228] [CP9KB5300030] Check and set config done!
+[12/01 10:53:13.798186][info][1523170][Pipeline.cpp:266] [CP9KB5300030] Try to start streams!
+[12/01 10:53:13.798191][info][1523170][VideoSensor.cpp:61] [CP9KB5300030] Try to start stream: {type: Color, format: MJPG, width: 640, height: 480, fps: 30}
+[12/01 10:53:13.798197][info][1523170][SensorBase.cpp:216] [CP9KB5300030] Stream state changed from STOPPED to STARTING@Color
+[12/01 10:53:13.798199][info][1523170][VideoSensor.cpp:130] [CP9KB5300030] Start backend stream: {type: Color, format: MJPG, width: 640, height: 480, fps: 30}
+[12/01 10:53:13.798824][info][1523170][Pipeline.cpp:293] [CP9KB5300030] Start streams done!
+[12/01 10:53:13.798825][info][1523170][Pipeline.cpp:250] [CP9KB5300030] Pipeline start done!
+[12/01 10:53:14.299017][warning][1523446][Pipeline.cpp:335] [CP9KB5300030] Wait for frame timeout, you can try to increase the wait time! current timeout=500
+[12/01 10:53:14.351253][info][1523444][SensorBase.cpp:216] [CP9KB5300030] Stream state changed from STARTING to STREAMING@Color
+[12/01 10:53:14.820428][info][1523170][G330Device.cpp:630] UVCAutoRebootOnFault=true for device: Gemini 336
+[12/01 10:53:14.821136][info][1523170][DeviceBase.cpp:742] key: AppSlot,value:2
+[12/01 10:53:14.821137][info][1523170][DeviceBase.cpp:742] key: HwType,value:R1
+[12/01 10:53:14.821138][info][1523170][DeviceBase.cpp:742] key: HwVer,value:V1.1
+[12/01 10:53:14.821138][info][1523170][DeviceBase.cpp:742] key: IspFwVer,value:20241125
+[12/01 10:53:14.821139][info][1523170][DeviceBase.cpp:742] key: IspNeedVer,value:20241125
+[12/01 10:53:14.821139][info][1523170][DeviceBase.cpp:742] key: PresetVer,value:1.1.9
+[12/01 10:53:14.976077][warning][1523170][PropertyServer.cpp:55] [CP9KB5300059] Property not found to register callback, propertyId: 5525
+[12/01 10:53:14.976107][warning][1523170][PropertyServer.cpp:55] [CP9KB5300059] Property not found to register callback, propertyId: 277
+[12/01 10:53:14.976196][warning][1523170][PropertyConfigHandler.hpp:53] Unsupported property '223', skipping getting, return nullvalue
+[12/01 10:53:14.998643][warning][1523170][PropertyConfigHandler.hpp:95] Exporting property '190' while stream is not active; the value may differ from what will be applied after streaming starts
+[12/01 10:53:15.000108][warning][1523170][PresetHandler.cpp:337] Exporting ROI property '1061' while stream is not active; the value may differ from what will be applied after streaming starts
+[12/01 10:53:15.000616][warning][1523170][PresetHandler.cpp:710] Exporting disparity search properties while stream is not active; the values may differ from what will be applied after streaming starts
+[12/01 10:53:15.001607][warning][1523170][PropertyConfigHandler.hpp:53] Unsupported property '5525', skipping getting, return nullvalue
+[12/01 10:53:15.042422][warning][1523170][PropertyConfigHandler.hpp:95] Exporting property '189' while stream is not active; the value may differ from what will be applied after streaming starts
+[12/01 10:53:15.043273][warning][1523170][PropertyConfigHandler.hpp:53] Unsupported property '259', skipping getting, return nullvalue
+[12/01 10:53:15.043277][warning][1523170][PropertyConfigHandler.hpp:53] Unsupported property '277', skipping getting, return nullvalue
+[12/01 10:53:15.043467][warning][1523170][PresetHandler.cpp:337] Exporting ROI property '1060' while stream is not active; the value may differ from what will be applied after streaming starts
+[12/01 10:53:15.043585][info][1523170][DeviceManager.cpp:200] Device created successfully! Name: Gemini 336, PID: 0x0803, SN/ID: CP9KB5300059 FW: 1.4.60
+[12/01 10:53:15.043869][info][1523170][Pipeline.cpp:54] [CP9KB5300059] Pipeline created with device: {name: Gemini 336, sn: CP9KB5300059}, @0x57A607367D10
+[12/01 10:53:15.044037][info][1523170][Pipeline.cpp:228] [CP9KB5300059] Check and set config done!
+[12/01 10:53:15.044201][info][1523170][Pipeline.cpp:266] [CP9KB5300059] Try to start streams!
+[12/01 10:53:15.044205][info][1523170][VideoSensor.cpp:61] [CP9KB5300059] Try to start stream: {type: Color, format: MJPG, width: 640, height: 480, fps: 30}
+[12/01 10:53:15.044210][info][1523170][SensorBase.cpp:216] [CP9KB5300059] Stream state changed from STOPPED to STARTING@Color
+[12/01 10:53:15.044212][info][1523170][VideoSensor.cpp:130] [CP9KB5300059] Start backend stream: {type: Color, format: MJPG, width: 640, height: 480, fps: 30}
+[12/01 10:53:15.044865][info][1523170][Pipeline.cpp:293] [CP9KB5300059] Start streams done!
+[12/01 10:53:15.044866][info][1523170][Pipeline.cpp:250] [CP9KB5300059] Pipeline start done!
+[12/01 10:53:15.545060][warning][1523515][Pipeline.cpp:335] [CP9KB5300059] Wait for frame timeout, you can try to increase the wait time! current timeout=500
+[12/01 10:53:15.567046][info][1523513][SensorBase.cpp:216] [CP9KB5300059] Stream state changed from STARTING to STREAMING@Color
+[12/01 10:53:19.357375][info][1523444][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=30.169830fps
+[12/01 10:53:19.357450][info][1523447][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=30.169830fps
+[12/01 10:53:20.573177][info][1523513][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=30.163803fps
+[12/01 10:53:20.573231][info][1523516][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=30.163803fps
+[12/01 10:53:24.363581][info][1523444][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[12/01 10:53:24.363627][info][1523447][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[12/01 10:53:25.579364][info][1523513][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[12/01 10:53:25.579420][info][1523516][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[12/01 10:53:29.369850][info][1523444][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[12/01 10:53:29.369896][info][1523447][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[12/01 10:53:30.585580][info][1523513][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.970030fps
+[12/01 10:53:30.585671][info][1523516][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[12/01 10:53:34.376016][info][1523444][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[12/01 10:53:34.376081][info][1523447][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[12/01 10:53:35.591787][info][1523513][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[12/01 10:53:35.591834][info][1523516][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.970030fps
+[12/01 10:53:39.382196][info][1523444][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.970030fps
+[12/01 10:53:39.382256][info][1523447][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.970030fps
+[12/01 10:53:40.597880][info][1523513][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[12/01 10:53:40.597916][info][1523516][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[12/01 10:53:44.388525][info][1523444][VideoSensor.cpp:180] [CP9KB5300030] Color backend frame callback, frameRate=29.964043fps
+[12/01 10:53:44.388607][info][1523447][SensorBase.cpp:405] [CP9KB5300030] Color Streaming... frameRate=29.964043fps
+[12/01 10:53:45.604068][info][1523513][VideoSensor.cpp:180] [CP9KB5300059] Color backend frame callback, frameRate=29.964043fps
+[12/01 10:53:45.604113][info][1523516][SensorBase.cpp:405] [CP9KB5300059] Color Streaming... frameRate=29.964043fps
+[12/01 10:53:47.459558][info][1523170][Pipeline.cpp:367] [CP9KB5300030] Try to stop pipeline!
+[12/01 10:53:47.459573][info][1523170][Pipeline.cpp:343] [CP9KB5300030] Try to stop streams!
+[12/01 10:53:47.459586][info][1523170][SensorBase.cpp:216] [CP9KB5300030] Stream state changed from STREAMING to STOPPING@Color
+[12/01 10:53:47.498777][info][1523170][SensorBase.cpp:216] [CP9KB5300030] Stream state changed from STOPPING to STOPPED@Color
+[12/01 10:53:47.498829][info][1523170][Pipeline.cpp:357] [CP9KB5300030] Sensor stream stopped, sensorType=Color
+[12/01 10:53:47.498830][info][1523170][Pipeline.cpp:363] [CP9KB5300030] Stop streams done!
+[12/01 10:53:47.498967][info][1523170][Pipeline.cpp:393] [CP9KB5300030] Stop pipeline done!
+[12/01 10:53:47.498986][info][1523170][Pipeline.cpp:65] [CP9KB5300030] Pipeline destroyed! @0x57A60536A0A0
+[12/01 10:53:47.499295][info][1523170][SensorBase.cpp:53] [CP9KB5300030] SensorBase is destroyed
+[12/01 10:53:47.500101][info][1523170][ObLibuvcDevicePort.cpp:87] uvc_close done.
+[12/01 10:53:47.500105][info][1523170][ObLibuvcDevicePort.cpp:88] ~ObLibuvcDevicePort done
+[12/01 10:53:47.500324][info][1523170][SensorBase.cpp:53] [CP9KB5300030] SensorBase is destroyed
+[12/01 10:53:47.502171][info][1523170][ObLibuvcDevicePort.cpp:87] uvc_close done.
+[12/01 10:53:47.502175][info][1523170][ObLibuvcDevicePort.cpp:88] ~ObLibuvcDevicePort done
+[12/01 10:53:47.507275][info][1523170][Pipeline.cpp:367] [CP9KB5300059] Try to stop pipeline!
+[12/01 10:53:47.507279][info][1523170][Pipeline.cpp:343] [CP9KB5300059] Try to stop streams!
+[12/01 10:53:47.507288][info][1523170][SensorBase.cpp:216] [CP9KB5300059] Stream state changed from STREAMING to STOPPING@Color
+[12/01 10:53:47.548452][info][1523170][SensorBase.cpp:216] [CP9KB5300059] Stream state changed from STOPPING to STOPPED@Color
+[12/01 10:53:47.548536][info][1523170][Pipeline.cpp:357] [CP9KB5300059] Sensor stream stopped, sensorType=Color
+[12/01 10:53:47.548538][info][1523170][Pipeline.cpp:363] [CP9KB5300059] Stop streams done!
+[12/01 10:53:47.548667][info][1523170][Pipeline.cpp:393] [CP9KB5300059] Stop pipeline done!
+[12/01 10:53:47.548696][info][1523170][Pipeline.cpp:65] [CP9KB5300059] Pipeline destroyed! @0x57A607367D10
+[12/01 10:53:47.549077][info][1523170][SensorBase.cpp:53] [CP9KB5300059] SensorBase is destroyed
+[12/01 10:53:47.549889][info][1523170][ObLibuvcDevicePort.cpp:87] uvc_close done.
+[12/01 10:53:47.549890][info][1523170][ObLibuvcDevicePort.cpp:88] ~ObLibuvcDevicePort done
+[12/01 10:53:47.550066][info][1523170][SensorBase.cpp:53] [CP9KB5300059] SensorBase is destroyed
+[12/01 10:53:47.551729][info][1523170][ObLibuvcDevicePort.cpp:87] uvc_close done.
+[12/01 10:53:47.551730][info][1523170][ObLibuvcDevicePort.cpp:88] ~ObLibuvcDevicePort done
