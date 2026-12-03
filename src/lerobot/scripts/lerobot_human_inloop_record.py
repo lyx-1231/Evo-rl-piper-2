@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from lerobot.configs import parser
+from lerobot.scripts.grasp_recovery import GraspRecoveryConfig
 from lerobot.scripts.human_inloop_depth import DepthRecordConfig, record_with_depth
 from lerobot.scripts.human_inloop_eef import EefRecordConfig, record_with_eef
 from lerobot.scripts.lerobot_record import RecordConfig, record
@@ -50,6 +51,7 @@ class HumanInloopRecordConfig(RecordConfig):
     eef: EefRecordConfig = field(default_factory=EefRecordConfig)
     vlac: VLACInterventionConfig = field(default_factory=VLACInterventionConfig)
     robometer: RobometerInterventionConfig = field(default_factory=RobometerInterventionConfig)
+    grasp_recovery: GraspRecoveryConfig = field(default_factory=GraspRecoveryConfig)
 
 
 def _default_failure_reset_pose_path(cfg: RecordConfig) -> Path:
@@ -184,6 +186,28 @@ def human_inloop_record(cfg: HumanInloopRecordConfig):
         cfg.acp_inference.use_cfg,
         cfg.acp_inference.cfg_beta,
     )
+    if cfg.grasp_recovery.enable:
+        if cfg.policy is None:
+            raise ValueError("`grasp_recovery.enable=true` requires a base `policy` for rollout.")
+        if cfg.recovery_execution_enabled:
+            raise ValueError(
+                "Enable either `grasp_recovery.enable=true` or `recovery_execution_enabled=true`, not both."
+            )
+        if not cfg.depth.enable:
+            logging.info(
+                "grasp_recovery.enable=true requires aligned Orbbec RGB-D; automatically enabling `depth.enable=true`."
+            )
+            cfg.depth.enable = True
+        required_cams = [cfg.grasp_recovery.head_camera_key]
+        if cfg.grasp_recovery.use_wrist:
+            required_cams.append(cfg.grasp_recovery.wrist_camera_key)
+        for cam_name in required_cams:
+            if cam_name not in cfg.depth.cameras:
+                cfg.depth.cameras.append(cam_name)
+        if cfg.grasp_recovery.vlm_provider == "qwen" and cfg.recovery_vlm.service_url:
+            if cfg.grasp_recovery.vlm_service_url == "http://127.0.0.1:8765/predict":
+                cfg.grasp_recovery.vlm_service_url = cfg.recovery_vlm.service_url
+
     if cfg.eef.enable:
         return record_with_eef(cfg, record.__wrapped__)
     if cfg.depth.enable:

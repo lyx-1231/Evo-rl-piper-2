@@ -135,6 +135,7 @@ def record_loop(
     acp_inference: ACPInferenceConfig | None = None,
     vlac_detector: Any | None = None,
     recovery_vlm_monitor: Any | None = None,
+    grasp_recovery_controller: Any | None = None,
     recovery_language_labeling_enabled: bool = False,
     recovery_language_labeling_source: str = "human",
     recovery_language_labeling_output_path: str = "./outputs/recovery_human_labels.jsonl",
@@ -333,6 +334,21 @@ def record_loop(
             # failure and must never trigger VLM or recovery by itself.
             return False
         return True
+
+    def backfill_grasp_recovery_outcome(start_frame: int | None, end_frame: int, outcome: int) -> None:
+        if (
+            start_frame is None
+            or dataset is None
+            or not isinstance(dataset.episode_buffer, dict)
+            or "complementary_info.is_recovery_success" not in dataset.features
+        ):
+            return
+        values = dataset.episode_buffer.get("complementary_info.is_recovery_success")
+        if values is None:
+            return
+        upper = min(end_frame, len(values))
+        for idx in range(max(0, start_frame), upper):
+            values[idx] = np.array([int(outcome)], dtype=np.int64)
 
     def begin_recovery_analysis(*, source: str, trigger_events: list[dict], observation: RobotObservation) -> None:
         nonlocal control_mode, recovery_request_id, recovery_request_started_t, pending_recovery_label
@@ -1218,12 +1234,39 @@ def record_loop(
 
         manual_recovery_requested = bool(events.get("request_recovery", False))
         events["request_recovery"] = False
+        manual_grasp_recovery_requested = bool(events.get("request_grasp_recovery", False))
+        events["request_grasp_recovery"] = False
         returned_to_original_this_loop = False
         hold_pose_this_loop = False
         recovery_plan_started_this_loop = False
         return_requested = recovery_execution_enabled and bool(events.get("return_to_original", False))
-        if recovery_execution_enabled:
+        grasp_return_requested = (
+            grasp_recovery_controller is not None
+            and not recovery_execution_enabled
+            and bool(events.get("return_to_original", False))
+        )
+        if recovery_execution_enabled or grasp_recovery_controller is not None:
             events["return_to_original"] = False
+
+        if grasp_return_requested and grasp_recovery_controller is not None:
+            if grasp_recovery_controller.is_active:
+                cur_sz = (
+                    int(dataset.episode_buffer.get("size", 0))
+                    if dataset is not None and isinstance(dataset.episode_buffer, dict)
+                    else 0
+                )
+                gr_start, gr_attempt = grasp_recovery_controller.abort()
+                backfill_grasp_recovery_outcome(gr_start, cur_sz, 0)
+                grasp_recovery_controller.cooldown_until_t = (
+                    time.monotonic() + grasp_recovery_controller.config.post_handover_cooldown_s
+                )
+                restore_original_policy()
+                logging.info(
+                    "[GraspRecovery #%d] 'p' key pressed -> aborted grasp_recovery and returned to original policy.",
+                    gr_attempt,
+                )
+            else:
+                logging.info("'p' ignored because grasp_recovery is not active.")
 
         if control_mode == "recovery_outcome_wait":
             blocked_actions = []
@@ -1272,6 +1315,18 @@ def record_loop(
                 )
                 begin_recovery_manual_takeover()
             elif intervention_enabled and control_mode == "original_running":
+                if grasp_recovery_controller is not None and grasp_recovery_controller.is_active:
+                    cur_sz = (
+                        int(dataset.episode_buffer.get("size", 0))
+                        if dataset is not None and isinstance(dataset.episode_buffer, dict)
+                        else 0
+                    )
+                    gr_start, gr_attempt = grasp_recovery_controller.abort()
+                    backfill_grasp_recovery_outcome(gr_start, cur_sz, 0)
+                    logging.info(
+                        "[GraspRecovery #%d] Aborted by manual takeover ('i'); handing control to teleop.",
+                        gr_attempt,
+                    )
                 if intervention_state == INTERVENTION_STATE_POLICY:
                     set_teleop_manual_control(True)
                     intervention_state = INTERVENTION_STATE_ACTIVE
@@ -1441,6 +1496,7 @@ def record_loop(
                     recovery_execution_enabled or (
                         policy is not None and preprocessor is not None and postprocessor is not None
                         and not (intervention_enabled and intervention_state == INTERVENTION_STATE_ACTIVE)
+                        and not (grasp_recovery_controller is not None and grasp_recovery_controller.is_active)
                     )
                 ),
             )
@@ -1456,6 +1512,31 @@ def record_loop(
                 status = get_completion_status()
                 if isinstance(status, dict):
                     completion_status = status
+
+        # Trigger autonomous SAM2 + GraspGenX + Pinocchio grasp recovery on manual 'b' key or VLAC/SAM2 stall.
+        if (
+            grasp_recovery_controller is not None
+            and not recovery_execution_enabled
+            and control_mode == "original_running"
+            and intervention_state == INTERVENTION_STATE_POLICY
+            and not grasp_recovery_controller.is_active
+        ):
+            cur_sz = (
+                int(dataset.episode_buffer.get("size", 0))
+                if dataset is not None and isinstance(dataset.episode_buffer, dict)
+                else 0
+            )
+            if manual_grasp_recovery_requested:
+                logging.info("'b' key pressed -> manually triggering grasp_recovery (VLM + grasp skill).")
+                if grasp_recovery_controller.trigger(obs, fps=fps, frame_index=cur_sz, force=True):
+                    capture_hold_pose(obs)
+            elif intervention_events:
+                actionable_grasp_events = [
+                    event for event in intervention_events if recovery_event_is_actionable(event)
+                ]
+                if actionable_grasp_events and grasp_recovery_controller.can_trigger():
+                    if grasp_recovery_controller.trigger(obs, fps=fps, frame_index=cur_sz):
+                        capture_hold_pose(obs)
 
         # A p key press cancels a simultaneously queued r request or detector
         # event, even if both arrive between loop iterations. It is only a mode
@@ -2114,8 +2195,21 @@ def record_loop(
         # Get action from policy and/or teleop
         act_processed_policy: RobotAction | None = None
         act_processed_teleop: RobotAction | None = None
+        grasp_recovery_active = (
+            grasp_recovery_controller is not None
+            and grasp_recovery_controller.is_active
+            and control_mode == "original_running"
+            and not (intervention_enabled and intervention_state == INTERVENTION_STATE_ACTIVE)
+        )
+        grasp_recovery_step: dict[str, Any] | None = None
+        grasp_recovery_stage = ""
+        grasp_recovery_attempt_id = 0
+        grasp_recovery_target: str | None = None
+        grasp_recovery_send_sync = False
+
         if (
             control_mode == "original_running"
+            and not grasp_recovery_active
             and
             policy is not None
             and preprocessor is not None
@@ -2258,7 +2352,36 @@ def record_loop(
             }
             or hold_pose_this_loop
         )
-        if hold_pose:
+        if grasp_recovery_active:
+            grasp_recovery_attempt_id = grasp_recovery_controller.current_attempt_id
+            grasp_recovery_step = grasp_recovery_controller.step(obs, robot, fps=fps)
+            grasp_recovery_stage = str(grasp_recovery_step.get("stage", ""))
+            grasp_recovery_target = grasp_recovery_controller.target_object
+            if grasp_recovery_step.get("outcome_update") is not None:
+                cur_sz = (
+                    int(dataset.episode_buffer.get("size", 0))
+                    if dataset is not None and isinstance(dataset.episode_buffer, dict)
+                    else 0
+                )
+                backfill_grasp_recovery_outcome(
+                    grasp_recovery_controller.attempt_start_frame,
+                    cur_sz + 1,
+                    int(grasp_recovery_step["outcome_update"]),
+                )
+            if grasp_recovery_step.get("handover_complete") or grasp_recovery_step.get("cancelled_to_policy"):
+                restore_original_policy()
+                capture_hold_pose(obs)
+                hold_pose = True
+                action_values = held_follower_action
+            elif grasp_recovery_step.get("hold_pose") or grasp_recovery_step.get("action") is None:
+                capture_hold_pose(obs)
+                hold_pose = True
+                action_values = held_follower_action
+            else:
+                hold_pose = False
+                action_values = grasp_recovery_step["action"]
+                grasp_recovery_send_sync = True
+        elif hold_pose:
             if recovery_hold_refresh_pending:
                 capture_hold_pose(obs)
                 recovery_hold_refresh_pending = False
@@ -2325,8 +2448,12 @@ def record_loop(
         }
         if hold_pose:
             _sent_action = send_held_pose(obs, processed_action=robot_action_to_send)
-        elif policy_sync_executor is not None and sync_policy_action and (
-            control_mode == "original_running" or recovery_execution_enabled
+        elif policy_sync_executor is not None and (
+            grasp_recovery_send_sync
+            or (
+                sync_policy_action
+                and (control_mode == "original_running" or recovery_execution_enabled)
+            )
         ):
             _sent_action = run_with_connection_retry(
                 "policy_sync_executor.send_action",
@@ -2388,56 +2515,89 @@ def record_loop(
                 frame["complementary_info.is_intervention"] = np.array([is_intervention], dtype=np.float32)
             if "complementary_info.is_recoverypolicy" in dataset.features:
                 frame["complementary_info.is_recoverypolicy"] = np.array(
-                    [1.0 if recovery_policy_action_active else 0.0], dtype=np.float32
+                    [1.0 if (recovery_policy_action_active or grasp_recovery_active) else 0.0],
+                    dtype=np.float32,
                 )
             if "complementary_info.recovery_attempt_id" in dataset.features:
                 frame["complementary_info.recovery_attempt_id"] = np.array(
                     [
-                        active_recovery_attempt["attempt_id"]
-                        if recovery_policy_action_active and active_recovery_attempt is not None
-                        else 0
+                        grasp_recovery_attempt_id
+                        if grasp_recovery_active
+                        else (
+                            active_recovery_attempt["attempt_id"]
+                            if recovery_policy_action_active and active_recovery_attempt is not None
+                            else 0
+                        )
                     ],
                     dtype=np.int64,
                 )
             if "complementary_info.is_recovery_success" in dataset.features:
-                frame["complementary_info.is_recovery_success"] = np.array([-1], dtype=np.int64)
+                initial_recovery_success = (
+                    int(grasp_recovery_step["outcome_update"])
+                    if grasp_recovery_active
+                    and grasp_recovery_step is not None
+                    and grasp_recovery_step.get("outcome_update") is not None
+                    else -1
+                )
+                frame["complementary_info.is_recovery_success"] = np.array(
+                    [initial_recovery_success], dtype=np.int64
+                )
             if "complementary_info.state" in dataset.features:
                 frame["complementary_info.state"] = np.array(
                     [
                         INTERVENTION_STATE_ACTIVE
-                        if control_mode in {
-                            "recovery_analyzing",
-                            "recovery_running",
-                            "recovery_replanning",
-                            "recovery_replan_awaiting_confirmation",
-                            "recovery_outcome_wait",
-                            "recovery_completed_hold",
-                            "human_required",
-                            "human_required_running",
-                        }
+                        if (
+                            grasp_recovery_active
+                            or control_mode in {
+                                "recovery_analyzing",
+                                "recovery_running",
+                                "recovery_replanning",
+                                "recovery_replan_awaiting_confirmation",
+                                "recovery_outcome_wait",
+                                "recovery_completed_hold",
+                                "human_required",
+                                "human_required_running",
+                            }
+                        )
                         else intervention_state
                     ],
                     dtype=np.float32,
                 )
             if "complementary_info.recovery_language_id" in dataset.features:
                 frame["complementary_info.recovery_language_id"] = (
-                    selected_recovery_label.get("recovery_language_id", "")
-                    if selected_recovery_label is not None
-                    else ""
+                    f"grasp_recovery:{grasp_recovery_stage}"
+                    if grasp_recovery_active
+                    else (
+                        selected_recovery_label.get("recovery_language_id", "")
+                        if selected_recovery_label is not None
+                        else ""
+                    )
                 )
             if "complementary_info.recovery_language" in dataset.features:
                 frame["complementary_info.recovery_language"] = (
-                    selected_recovery_label.get("recovery_language", "")
-                    if selected_recovery_label is not None
-                    else ""
+                    (
+                        f"grasp {grasp_recovery_target} and place 20cm in front of base"
+                        if grasp_recovery_target
+                        else "grasp_recovery"
+                    )
+                    if grasp_recovery_active
+                    else (
+                        selected_recovery_label.get("recovery_language", "")
+                        if selected_recovery_label is not None
+                        else ""
+                    )
                 )
             if "complementary_info.collector_policy_id" in dataset.features:
-                frame["complementary_info.collector_policy_id"] = resolve_collector_policy_id(
-                    intervention_enabled=intervention_enabled,
-                    is_intervention=bool(is_intervention),
-                    selected_from_policy=selected_from_policy,
-                    policy_id=collector_policy_id_policy,
-                    human_id=collector_policy_id_human,
+                frame["complementary_info.collector_policy_id"] = (
+                    grasp_recovery_controller.config.collector_policy_id
+                    if grasp_recovery_active
+                    else resolve_collector_policy_id(
+                        intervention_enabled=intervention_enabled,
+                        is_intervention=bool(is_intervention),
+                        selected_from_policy=selected_from_policy,
+                        policy_id=collector_policy_id_policy,
+                        human_id=collector_policy_id_human,
+                    )
                 )
             dataset.add_frame(frame)
 

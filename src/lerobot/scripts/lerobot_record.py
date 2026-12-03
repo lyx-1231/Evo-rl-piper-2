@@ -532,10 +532,11 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
     if cfg.teleop is not None:
         action_names = dataset_features[ACTION]["names"]
         action_names = list(robot.action_features) if action_names is None else list(action_names)
+        grasp_rec_enabled = bool(getattr(getattr(cfg, "grasp_recovery", None), "enable", False))
         _ensure_human_inloop_compatible_features(
             dataset_features,
             action_feature_names=action_names,
-            include_recovery_language=cfg.recovery_language_labeling.enable,
+            include_recovery_language=cfg.recovery_language_labeling.enable or grasp_rec_enabled,
         )
     if cfg.enable_collector_policy_id:
         dataset_features["complementary_info.collector_policy_id"] = {
@@ -549,6 +550,8 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
     policy_sync_executor = None
     vlac_detector = None
     recovery_vlm_monitor = None
+    grasp_recovery_worker = None
+    grasp_recovery_controller = None
 
     try:
         if cfg.resume:
@@ -746,6 +749,28 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                 "enable `policy_sync_to_teleop` (the human-inloop command does this automatically)."
             )
 
+        grasp_recovery_cfg = getattr(cfg, "grasp_recovery", None)
+        if grasp_recovery_cfg is not None and grasp_recovery_cfg.enable:
+            from lerobot.scripts.grasp_recovery import (
+                GraspPlannerWorkerClient,
+                GraspRecoveryController,
+            )
+
+            if policy is None:
+                raise ValueError("`grasp_recovery.enable=true` requires a base `policy`.")
+            if policy_sync_executor is None:
+                raise ValueError(
+                    "`grasp_recovery.enable=true` requires `policy_sync_to_teleop=true` "
+                    "so the leader arm mirrors the follower arm during grasp recovery."
+                )
+            grasp_recovery_worker = GraspPlannerWorkerClient(grasp_recovery_cfg)
+            grasp_recovery_worker.start()
+            grasp_recovery_controller = GraspRecoveryController(
+                grasp_recovery_cfg,
+                task=cfg.dataset.single_task,
+                worker=grasp_recovery_worker,
+            )
+
         listener, events = init_keyboard_listener(
             recovery_execution_enabled=cfg.recovery_execution_enabled,
             recovery_outcome_labeling_enabled=(
@@ -761,6 +786,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                 cfg.recovery_language_labeling.enable
                 and cfg.recovery_language_labeling.source == "human"
             ),
+            grasp_recovery_enabled=grasp_recovery_controller is not None,
             task_profile=task_profile,
         )
 
@@ -772,6 +798,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                 events["recovery_language_choice"] = None
                 events["recovery_outcome_choice"] = None
                 events["request_recovery"] = False
+                events["request_grasp_recovery"] = False
                 events["return_to_original"] = False
                 if events["stop_recording"]:
                     break
@@ -780,6 +807,8 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                     vlac_detector.begin_episode()
                 if recovery_vlm_monitor is not None:
                     recovery_vlm_monitor.begin_episode(dataset.num_episodes)
+                if grasp_recovery_controller is not None:
+                    grasp_recovery_controller.begin_episode()
                 try:
                     record_loop(
                         robot=robot,
@@ -821,6 +850,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                         acp_inference=cfg.acp_inference,
                         vlac_detector=vlac_detector,
                         recovery_vlm_monitor=recovery_vlm_monitor,
+                        grasp_recovery_controller=grasp_recovery_controller,
                         recovery_language_labeling_enabled=cfg.recovery_language_labeling.enable,
                         recovery_language_labeling_source=cfg.recovery_language_labeling.source,
                         recovery_language_labeling_output_path=cfg.recovery_language_labeling.output_path,
@@ -908,6 +938,8 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
             vlac_detector.close()
         if recovery_vlm_monitor is not None:
             recovery_vlm_monitor.close()
+        if grasp_recovery_worker is not None:
+            grasp_recovery_worker.close()
         log_say("Stop recording", cfg.play_sounds, blocking=True)
 
         if dataset:

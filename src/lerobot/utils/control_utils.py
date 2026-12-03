@@ -276,6 +276,8 @@ def init_keyboard_listener(
     recovery_execution_enabled: bool = False,
     recovery_language_confirmation_enabled: bool = False,
     recovery_outcome_labeling_enabled: bool = False,
+    grasp_recovery_enabled: bool = False,
+    grasp_recovery_key: str = "b",
     task_profile: str | TaskProfile | None = None,
 ):
     """
@@ -300,6 +302,7 @@ def init_keyboard_listener(
     events["stop_recording"] = False
     events["toggle_intervention"] = False
     events["request_recovery"] = False
+    events["request_grasp_recovery"] = False
     events["return_to_original"] = False
     events["episode_outcome"] = None
     events["recovery_language_choice"] = None
@@ -337,7 +340,20 @@ def init_keyboard_listener(
                 elif recovery_execution_enabled and hasattr(key, "char") and key.char and key.char.lower() == "r":
                     print("'r' key pressed. Requesting recovery strategy...")
                     events["request_recovery"] = True
-                elif recovery_execution_enabled and hasattr(key, "char") and key.char and key.char.lower() == "p":
+                elif (
+                    grasp_recovery_enabled
+                    and hasattr(key, "char")
+                    and key.char
+                    and key.char.lower() == grasp_recovery_key.lower()
+                ):
+                    print(f"'{grasp_recovery_key}' key pressed. Requesting grasp_recovery mode...")
+                    events["request_grasp_recovery"] = True
+                elif (
+                    (recovery_execution_enabled or grasp_recovery_enabled)
+                    and hasattr(key, "char")
+                    and key.char
+                    and key.char.lower() == "p"
+                ):
                     print("'p' key pressed. Requesting return to original strategy...")
                     events["return_to_original"] = True
                 elif (
