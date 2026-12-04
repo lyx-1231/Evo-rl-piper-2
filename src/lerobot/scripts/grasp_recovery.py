@@ -143,7 +143,8 @@ class GraspRecoveryConfig:
     post_handover_cooldown_s: float = 10.0
     startup_timeout_s: float = 180.0
     request_timeout_s: float = 60.0
-    collector_policy_id: str = "grasp_recovery"
+    collector_policy_id: str = "grasp_policy"
+    hold_collector_policy_id: str = "recovery_hold"
 
     def __post_init__(self) -> None:
         if self.mode not in {"auto", "place_reset", "grasp_lift"}:
@@ -1078,6 +1079,7 @@ class GraspRecoveryController:
         result: dict[str, Any] = {
             "action": None,
             "hold_pose": True,
+            "is_grasp_motion": False,
             "stage": self.current_stage,
             "handover_complete": False,
             "cancelled_to_policy": False,
@@ -1173,12 +1175,12 @@ class GraspRecoveryController:
                 self.state = "MOVING_TO_WRIST_LOOK"
                 self.current_stage = "wrist_look"
                 stage, act = self._queue.popleft()
-                result.update(action=act, hold_pose=False, stage=stage)
+                result.update(action=act, hold_pose=False, is_grasp_motion=True, stage=stage)
                 return result
             # Head-only fallback directly returned grasp plan
             self._enqueue_grasp_execution(obs, resp, fps=fps)
             stage, act = self._queue.popleft()
-            result.update(action=act, hold_pose=False, stage=stage)
+            result.update(action=act, hold_pose=False, is_grasp_motion=True, stage=stage)
             return result
 
         # 5. MOVING_TO_WRIST_LOOK -> PLANNING_GRASP (wrist RGB-D)
@@ -1186,7 +1188,7 @@ class GraspRecoveryController:
             if self._queue:
                 stage, act = self._queue.popleft()
                 self.current_stage = stage
-                result.update(action=act, hold_pose=False, stage=stage)
+                result.update(action=act, hold_pose=False, is_grasp_motion=True, stage=stage)
                 return result
             try:
                 w_bgr, w_depth_m = extract_orbbec_rgbd(robot, self.config.wrist_camera_key)
@@ -1216,7 +1218,7 @@ class GraspRecoveryController:
                 q_curr,
                 self.effective_lift_height_m,
             )
-            result["stage"] = self.current_stage
+            result.update(is_grasp_motion=True, stage=self.current_stage)
             return result
 
         # 6. PLANNING_GRASP -> EXECUTING_GRASP
@@ -1229,6 +1231,7 @@ class GraspRecoveryController:
                 result["stage"] = self.current_stage
                 return result
             if self._bg_result is None:
+                result.update(is_grasp_motion=True, stage=self.current_stage)
                 return result
             resp = self._bg_result
             self._bg_result = None
@@ -1239,17 +1242,17 @@ class GraspRecoveryController:
                 return result
             self._enqueue_grasp_execution(obs, resp, fps=fps)
             stage, act = self._queue.popleft()
-            result.update(action=act, hold_pose=False, stage=stage)
+            result.update(action=act, hold_pose=False, is_grasp_motion=True, stage=stage)
             return result
 
         # 7. EXECUTING_GRASP -> Branch by recovery_mode:
         #    - "grasp_lift": stop at lifted pose (keep holding!) and run 2nd VLM verification immediately.
-        #    - "place_reset": place 20cm in front -> release -> retreat to q_obs -> run 2nd VLM verification.
+        #    - "place_reset": place 25cm in front -> release -> retreat to q_obs -> run 2nd VLM verification.
         if self.state == "EXECUTING_GRASP":
             if self._queue:
                 stage, act = self._queue.popleft()
                 self.current_stage = stage
-                result.update(action=act, hold_pose=False, stage=stage)
+                result.update(action=act, hold_pose=False, is_grasp_motion=True, stage=stage)
                 return result
 
             if self.recovery_mode == "grasp_lift":
@@ -1333,7 +1336,7 @@ class GraspRecoveryController:
             self.state = "MOVING_TO_PLACE_AND_RETREAT"
             self.current_stage = "place_above"
             stage, act = self._queue.popleft()
-            result.update(action=act, hold_pose=False, stage=stage)
+            result.update(action=act, hold_pose=False, is_grasp_motion=True, stage=stage)
             return result
 
         # 8. MOVING_TO_PLACE_AND_RETREAT -> 2nd VLM verification on unobstructed q_obs head image
@@ -1341,7 +1344,7 @@ class GraspRecoveryController:
             if self._queue:
                 stage, act = self._queue.popleft()
                 self.current_stage = stage
-                result.update(action=act, hold_pose=False, stage=stage)
+                result.update(action=act, hold_pose=False, is_grasp_motion=True, stage=stage)
                 return result
 
             head_rgb = obs.get(self.config.head_camera_key)
@@ -1456,6 +1459,7 @@ class GraspRecoveryController:
         result: dict[str, Any] = {
             "action": None,
             "hold_pose": True,
+            "is_grasp_motion": False,
             "stage": self.current_stage,
             "handover_complete": False,
             "cancelled_to_policy": False,
@@ -1518,6 +1522,7 @@ class GraspRecoveryController:
         result: dict[str, Any] = {
             "action": None,
             "hold_pose": True,
+            "is_grasp_motion": False,
             "stage": "vlm_verify",
             "handover_complete": False,
             "cancelled_to_policy": False,

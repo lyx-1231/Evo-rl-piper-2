@@ -151,15 +151,23 @@ def test_kettle_full_cycle_queries_cup_places_20cm_and_verifies_with_vlm() -> No
     assert ctrl.state == "RETREAT_TO_OBS"
 
     stages_seen: set[str] = set()
+    hold_stages: set[str] = set()
+    motion_stages: set[str] = set()
     first_step = ctrl.step(obs, robot, fps=20)
     assert first_step["action"] is not None
     assert np.isclose(first_step["action"]["gripper.pos"], 32.0)
+    assert first_step["is_grasp_motion"] is False
     stages_seen.add(first_step["stage"])
+    hold_stages.add(first_step["stage"])
 
     handover_done = False
     for _ in range(500):
         step = ctrl.step(obs, robot, fps=20)
         stages_seen.add(step["stage"])
+        if step["is_grasp_motion"]:
+            motion_stages.add(step["stage"])
+        else:
+            hold_stages.add(step["stage"])
         if step["handover_complete"]:
             handover_done = True
             assert step["outcome_update"] == 1
@@ -168,6 +176,13 @@ def test_kettle_full_cycle_queries_cup_places_20cm_and_verifies_with_vlm() -> No
 
     assert handover_done is True
     assert ctrl.state == "IDLE"
+    assert cfg.collector_policy_id == "grasp_policy"
+    assert cfg.hold_collector_policy_id == "recovery_hold"
+    assert "retreat_to_obs" in hold_stages and "retreat_to_obs" not in motion_stages
+    assert "vlm_diagnose" in hold_stages and "vlm_diagnose" not in motion_stages
+    assert "vlm_verify" in hold_stages and "vlm_verify" not in motion_stages
+    assert "open_gripper" in motion_stages and "lift_object" in motion_stages
+    assert "place_down" in motion_stages and "release_gripper" in motion_stages
     assert before_seen == [True]
     assert worker.seen_queries == ["cup", "cup"]
     for required_stage in ("place_above", "place_down", "release_gripper", "retreat_after_place", "vlm_verify"):
