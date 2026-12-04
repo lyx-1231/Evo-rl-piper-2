@@ -371,3 +371,45 @@ def test_insert_ring_grasp_lift_mode_lifts_5cm_and_verifies_without_releasing() 
     assert "place_down" not in stages_seen
     assert "release_gripper" not in stages_seen
     assert ctrl.format_recovery_language("blue ring") == "grasp blue ring and lift 5cm for handover"
+
+
+def test_auto_trigger_sources_and_max_attempts_default_one() -> None:
+    vlac_evt = {"source": "vlac", "kind": "value_stalled"}
+    sam2_evt = {"source": "sam2", "kind": "placement_misaligned"}
+    lost_evt = {"source": "sam2", "kind": "placement_tracking_lost"}
+
+    # Default: auto_trigger_sources="vlac", max_attempts_per_episode=1
+    cfg_vlac = GraspRecoveryConfig(enable=True)
+    assert cfg_vlac.auto_trigger_sources == "vlac"
+    assert cfg_vlac.max_attempts_per_episode == 1
+    ctrl_vlac = GraspRecoveryController(cfg_vlac, task="Put the kettle in the center of the green plate.", worker=_FakeWorker())
+    assert ctrl_vlac.should_auto_trigger(vlac_evt) is True
+    assert ctrl_vlac.should_auto_trigger(sam2_evt) is False
+    assert ctrl_vlac.should_auto_trigger(lost_evt) is False
+
+    # After 1 attempt, auto can_trigger() is False, but manual 'b' (force=True) still triggers!
+    obs = _make_obs(gripper_mm=20.0)
+    assert ctrl_vlac.trigger(obs, fps=20, frame_index=0) is True
+    ctrl_vlac.abort()
+    assert ctrl_vlac.can_trigger() is False
+    assert ctrl_vlac.trigger(obs, fps=20, frame_index=10, force=True) is True
+    ctrl_vlac.abort()
+
+    # auto_trigger_sources="none"
+    ctrl_none = GraspRecoveryController(
+        GraspRecoveryConfig(enable=True, auto_trigger_sources="none"),
+        task="Put the kettle in the center of the green plate.",
+        worker=_FakeWorker(),
+    )
+    assert ctrl_none.should_auto_trigger(vlac_evt) is False
+    assert ctrl_none.should_auto_trigger(sam2_evt) is False
+
+    # auto_trigger_sources="all"
+    ctrl_all = GraspRecoveryController(
+        GraspRecoveryConfig(enable=True, auto_trigger_sources="all"),
+        task="Put the kettle in the center of the green plate.",
+        worker=_FakeWorker(),
+    )
+    assert ctrl_all.should_auto_trigger(vlac_evt) is True
+    assert ctrl_all.should_auto_trigger(sam2_evt) is True
+    assert ctrl_all.should_auto_trigger(lost_evt) is False

@@ -1534,9 +1534,35 @@ def record_loop(
                 actionable_grasp_events = [
                     event for event in intervention_events if recovery_event_is_actionable(event)
                 ]
-                if actionable_grasp_events and grasp_recovery_controller.can_trigger():
-                    if grasp_recovery_controller.trigger(obs, fps=fps, frame_index=cur_sz):
-                        capture_hold_pose(obs)
+                auto_grasp_events = [
+                    event
+                    for event in actionable_grasp_events
+                    if grasp_recovery_controller.should_auto_trigger(event)
+                ]
+                if auto_grasp_events:
+                    if grasp_recovery_controller.can_trigger():
+                        if grasp_recovery_controller.trigger(obs, fps=fps, frame_index=cur_sz):
+                            capture_hold_pose(obs)
+                    elif (
+                        grasp_recovery_controller.attempt_count
+                        >= grasp_recovery_controller.config.max_attempts_per_episode
+                    ):
+                        logging.warning(
+                            "[GraspRecovery] 本 episode 已达自主触发上限 (%d 次)，不再自动触发抓取；"
+                            "请按 'i' 人工干预或按 'b' 手动强制触发抓取。",
+                            grasp_recovery_controller.config.max_attempts_per_episode,
+                        )
+                elif actionable_grasp_events:
+                    if grasp_recovery_controller.config.auto_trigger_sources == "none":
+                        logging.warning(
+                            "[GraspRecovery] auto_trigger_sources=none：检测到干预信号，不自动触发；"
+                            "请按 'b' 触发抓取恢复或按 'i' 进入人工干预。"
+                        )
+                    else:
+                        logging.warning(
+                            "[GraspRecovery] SAM2 检测到放置偏移 (placement_misaligned)，不自动触发抓取复位；"
+                            "请按 'i' 进行人工精细纠错（或按 'b' 强制触发抓取）。"
+                        )
 
         # A p key press cancels a simultaneously queued r request or detector
         # event, even if both arrive between loop iterations. It is only a mode

@@ -103,6 +103,11 @@ class GraspRecoveryConfig:
     # Optional vertical lift height (metres) after grasping.
     # Defaults to 0.05m in `grasp_lift` mode, or uses real_piper_head.yaml's lift_height in `place_reset`.
     lift_height_m: float | None = None
+    # Which detector sources may auto-trigger grasp_recovery:
+    # - "vlac" (default): only VLAC stall/progress events auto-trigger; SAM2 placement_misaligned prompts human ('i').
+    # - "none": never auto-trigger; operator manually presses 'b' for grasp_recovery or 'i' for human takeover.
+    # - "all": both VLAC and SAM2 placement events auto-trigger.
+    auto_trigger_sources: str = "vlac"
     # "auto": VLM autonomously decides GRASP_RECOVERY / RETURN_TO_POLICY.
     # "manual": VLM diagnoses first, then operator reviews and decides whether/how to intervene.
     review_mode: str = "auto"
@@ -131,7 +136,7 @@ class GraspRecoveryConfig:
     retreat_before_diagnose: bool = True
     segment_duration_s: float = 2.0
     settle_s: float = 0.35
-    max_attempts_per_episode: int = 2
+    max_attempts_per_episode: int = 1
     # Anti-flipover grasp verification thresholds on PiPER `gripper.pos` (millimetres, 0..70).
     grasp_verify_min_width_mm: float = 4.0
     grasp_verify_max_width_mm: float = 68.0
@@ -149,6 +154,8 @@ class GraspRecoveryConfig:
             raise ValueError("grasp_recovery.lift_height_m must be positive and finite when provided.")
         if self.review_mode not in {"auto", "manual"}:
             raise ValueError("grasp_recovery.review_mode must be 'auto' or 'manual'.")
+        if self.auto_trigger_sources not in {"vlac", "none", "all"}:
+            raise ValueError("grasp_recovery.auto_trigger_sources must be 'vlac', 'none', or 'all'.")
         if self.vlm_provider not in {"deepseek", "qwen"}:
             raise ValueError("grasp_recovery.vlm_provider must be 'deepseek' or 'qwen'.")
         if self.detector not in {"qwen3vl", "yolo"}:
@@ -784,6 +791,22 @@ class GraspRecoveryController:
         if t < self.cooldown_until_t:
             return False
         return self.attempt_count < self.config.max_attempts_per_episode
+
+    def should_auto_trigger(self, event: dict[str, Any]) -> bool:
+        """Check whether a detector event is allowed to auto-trigger grasp_recovery."""
+        mode = self.config.auto_trigger_sources
+        if mode == "none":
+            return False
+        kind = str(event.get("kind", "")).lower()
+        if kind == "placement_tracking_lost":
+            return False
+        if mode == "all":
+            return True
+        # mode == "vlac": only VLAC progress/stall events auto-trigger; SAM2 placement_misaligned routes to human.
+        source = str(event.get("source", "")).lower()
+        if source in {"sam2", "placement"} or kind == "placement_misaligned":
+            return False
+        return source == "vlac" or not source
 
     def abort(self) -> tuple[int | None, int]:
         """Immediately abort any active grasp recovery (e.g. when human presses `i`)."""
