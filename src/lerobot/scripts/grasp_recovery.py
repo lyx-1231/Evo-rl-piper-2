@@ -41,10 +41,26 @@ LOGGER = logging.getLogger(__name__)
 DEFAULT_TASK_OBJECT_PRESETS: tuple[tuple[tuple[str, ...], list[str]], ...] = (
     (("apple", "cup"), ["apple", "cup"]),
     (("kettle",), ["kettle"]),
-    (("ring", "peg"), ["ring"]),
+    (("ring", "peg"), ["blue ring"]),
+    (("ring",), ["blue ring"]),
     (("apple",), ["apple"]),
     (("cup",), ["cup"]),
 )
+
+
+def resolve_recovery_mode(
+    configured_mode: str,
+    task_profile_id: str | None = None,
+    task: str | None = None,
+) -> str:
+    """Resolve effective grasp recovery mode: 'place_reset' or 'grasp_lift'."""
+    if configured_mode in {"place_reset", "grasp_lift"}:
+        return configured_mode
+    profile_lower = (task_profile_id or "").lower()
+    task_lower = (task or "").lower()
+    if "insert_ring" in profile_lower or ("ring" in task_lower and "peg" in task_lower):
+        return "grasp_lift"
+    return "place_reset"
 
 
 # Semantic target -> detector query overrides (e.g., kettle is recognized as "cup").
@@ -79,7 +95,15 @@ class GraspRecoveryConfig:
     """CLI configuration for `--grasp_recovery.*` in `lerobot-human-inloop-record`."""
 
     enable: bool = False
-    # "auto": VLM autonomously decides GRASP_RECOVERY / HUMAN_ESCALATE / CONTINUE.
+    # Recovery execution mode:
+    # - "auto": kettle_green_plate -> "place_reset", insert_ring_onto_peg -> "grasp_lift"
+    # - "place_reset": grasp -> place 20cm in front of base -> release -> retreat q_obs -> VLM verify
+    # - "grasp_lift": grasp -> lift by `lift_height_m` (keep holding, no release) -> VLM verify
+    mode: str = "auto"
+    # Optional vertical lift height (metres) after grasping.
+    # Defaults to 0.05m in `grasp_lift` mode, or uses real_piper_head.yaml's lift_height in `place_reset`.
+    lift_height_m: float | None = None
+    # "auto": VLM autonomously decides GRASP_RECOVERY / RETURN_TO_POLICY.
     # "manual": VLM diagnoses first, then operator reviews and decides whether/how to intervene.
     review_mode: str = "auto"
     # VLM diagnosis backend (reuses DeepSeek API or existing local Qwen HTTP service).
@@ -100,8 +124,8 @@ class GraspRecoveryConfig:
     use_wrist: bool = True
     head_camera_key: str = "head"
     wrist_camera_key: str = "wrist"
-    # Target placement position [x, y, z] in PiPER base frame (metres): 20 cm in front of base.
-    handover_pos: list[float] = field(default_factory=lambda: [0.20, 0.0, 0.06])
+    # Target placement position [x, y, z] in PiPER base frame (metres): 25 cm in front of base.
+    handover_pos: list[float] = field(default_factory=lambda: [0.25, 0.0, 0.06])
     # Optional override for detector text query (kettle defaults to "cup" automatically).
     detector_query_override: str = ""
     retreat_before_diagnose: bool = True
@@ -117,6 +141,12 @@ class GraspRecoveryConfig:
     collector_policy_id: str = "grasp_recovery"
 
     def __post_init__(self) -> None:
+        if self.mode not in {"auto", "place_reset", "grasp_lift"}:
+            raise ValueError("grasp_recovery.mode must be 'auto', 'place_reset', or 'grasp_lift'.")
+        if self.lift_height_m is not None and (
+            not np.isfinite(self.lift_height_m) or self.lift_height_m <= 0
+        ):
+            raise ValueError("grasp_recovery.lift_height_m must be positive and finite when provided.")
         if self.review_mode not in {"auto", "manual"}:
             raise ValueError("grasp_recovery.review_mode must be 'auto' or 'manual'.")
         if self.vlm_provider not in {"deepseek", "qwen"}:
@@ -270,41 +300,87 @@ class GraspDiagnosisVLM:
             raise RuntimeError("Failed to JPEG-encode head frame for VLM diagnosis.")
         return base64.b64encode(buf.tobytes()).decode("ascii")
 
-    def _build_prompt(self, candidate_objects: list[str]) -> str:
+    def _build_prompt(self, candidate_objects: list[str], mode: str = "place_reset") -> str:
         obj_list = ", ".join(f'"{o}"' for o in candidate_objects)
+        if mode == "grasp_lift":
+            return (
+                "You are a robotic manipulation failure diagnosis router.\n"
+                f"Current task: {self.task}\n"
+                f"Allowed graspable target objects: [{obj_list}]\n"
+                "The robot arm has just retreated to its unobstructed observation pose (q_obs).\n"
+                "Inspect the camera image carefully and choose ONE of ONLY TWO options:\n"
+                "1. `GRASP_RECOVERY`: the gripper is empty (`object_in_gripper=false`) AND a target object "
+                "from the allowed list is lying on the table and needs to be grasped and lifted off the table.\n"
+                "2. `RETURN_TO_POLICY`: the object is ALREADY held inside the gripper (`object_in_gripper=true`), "
+                "or grasping is not needed.\n"
+                "If decision is `GRASP_RECOVERY`, set `target_object` to one exact string from the allowed list; "
+                "otherwise set `target_object` to null.\n"
+                "Respond with ONLY a single JSON object:\n"
+                '{"object_in_gripper": false, "tipped_over": false, "decision": "GRASP_RECOVERY", "target_object": "...", "reason": "..."}'
+            )
         return (
             "You are a robotic manipulation failure diagnosis router.\n"
             f"Current task: {self.task}\n"
             f"Allowed graspable target objects: [{obj_list}]\n"
             "The robot arm has just retreated to its unobstructed observation pose (q_obs).\n"
             "Inspect the camera image carefully and choose ONE of ONLY TWO options:\n"
-            "1. `GRASP_RECOVERY`: the gripper is empty AND a target object from the allowed list "
-            "needs to be grasped and relocated to 20 cm in front of the robot base (missed grasp / dropped / misplaced).\n"
-            "2. `RETURN_TO_POLICY`: return directly to the base policy (e.g. the object is ALREADY held in the gripper, "
-            "the task is already progressing normally, or grasping is not needed).\n"
+            "1. `GRASP_RECOVERY`: choose this ONLY when ALL three conditions hold:\n"
+            "   (a) The gripper is empty (`object_in_gripper=false`, NOT holding the target object);\n"
+            "   (b) The target object (kettle) is UPRIGHT on the tabletop (`tipped_over=false`);\n"
+            "   (c) The target object is clearly SEPARATED from the green plate (NOT sitting on/in the green plate).\n"
+            "2. `RETURN_TO_POLICY`: choose this if ANY of the following holds:\n"
+            "   (a) The target object is ALREADY held inside the robot gripper (`object_in_gripper=true`);\n"
+            "   (b) The target object is already on the green plate;\n"
+            "   (c) The target object is tipped over / lying on its side (`tipped_over=true`).\n"
             "If decision is `GRASP_RECOVERY`, set `target_object` to one exact string from the allowed list; "
             "otherwise set `target_object` to null.\n"
             "Respond with ONLY a single JSON object:\n"
-            '{"object_in_gripper": false, "decision": "GRASP_RECOVERY", "target_object": "...", "reason": "..."}'
+            '{"object_in_gripper": false, "tipped_over": false, "decision": "GRASP_RECOVERY", "target_object": "...", "reason": "..."}'
         )
 
-    def _build_verify_prompt(self, target_object: str) -> str:
+    def _build_verify_prompt(self, target_object: str, has_before_image: bool = False) -> str:
+        if has_before_image:
+            image_intro = (
+                "You are given TWO unobstructed third-person (head) camera images:\n"
+                "- Image 1 (BEFORE): captured right before grasp recovery started.\n"
+                "- Image 2 (AFTER): captured after grasp recovery relocated the object and retreated.\n"
+            )
+        else:
+            image_intro = (
+                "You are given the unobstructed third-person (head) camera image (AFTER) captured after grasp recovery.\n"
+            )
         return (
             "You are a robotic manipulation recovery verification judge.\n"
             f"Current task: {self.task}\n"
-            f"Recovery goal: grasp the {target_object} and place it upright on the tabletop "
-            "roughly 20 cm directly in front of the robot base (in the central reachable workspace), "
-            "then release the gripper and retreat.\n"
-            "Inspect the unobstructed camera image and judge whether this recovery placement succeeded:\n"
-            "- `completed`: true if the object is placed upright on the tabletop in front of the robot "
-            "(central reachable area, ready for the base policy to grasp/continue); false if it is still "
-            "far away/off to the edge, tipped over, missing, or still stuck.\n"
+            f"{image_intro}"
+            "Focus ONLY on the 2D tabletop position of the target object (do NOT judge tilt or orientation).\n"
+            "Judge strictly using these two rules:\n"
+            f"- `completed`: true if in the AFTER image the {target_object} is located in the general reachable area "
+            "in front of the robot arm (it does NOT need to be at an exact 20 cm / 25 cm spot; as long as it is not "
+            "far off to the table edge/corner) AND its position clearly changed compared to the BEFORE image.\n"
+            f"- `completed`: false if in the AFTER image the {target_object}'s position barely changed compared to "
+            "the BEFORE image, OR it is still far off at the table edge/corner away from the front of the robot arm.\n"
             "Respond with ONLY a single JSON object:\n"
             '{"completed": true, "reason": "..."}'
         )
 
-    def _call_vlm_raw(self, prompt: str, image_rgb: np.ndarray) -> str:
-        img_b64 = self._encode_jpeg_b64(image_rgb)
+    def _build_verify_grasp_lift_prompt(self, target_object: str) -> str:
+        return (
+            "You are a robotic manipulation recovery verification judge.\n"
+            f"Current task: {self.task}\n"
+            f"Recovery goal: grasp the {target_object} firmly with the robot gripper and lift it slightly off the tabletop.\n"
+            "You are given the third-person (head) camera view and optionally the close-up wrist camera view.\n"
+            "Inspect the images carefully and judge whether the grasp-and-lift succeeded:\n"
+            f"- `completed`: true ONLY if the {target_object} is securely held inside the closed gripper fingers "
+            "and lifted off the table (ready to hand over to the base policy); false if the gripper is empty, "
+            f"missed the {target_object}, or the {target_object} is still lying on the table.\n"
+            "Respond with ONLY a single JSON object:\n"
+            '{"completed": true, "reason": "..."}'
+        )
+
+    def _call_vlm_raw(self, prompt: str, images_rgb: np.ndarray | list[np.ndarray]) -> str:
+        img_list = images_rgb if isinstance(images_rgb, list) else [images_rgb]
+        imgs_b64 = [self._encode_jpeg_b64(img) for img in img_list]
         if self.config.vlm_provider == "deepseek":
             api_key = self.config.vlm_api_key.strip()
             if not api_key:
@@ -312,37 +388,38 @@ class GraspDiagnosisVLM:
                     "grasp_recovery.vlm_api_key is empty for deepseek provider; set DEEPSEEK_API_KEY."
                 )
             url = self.config.vlm_base_url.rstrip("/") + "/chat/completions"
+            content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+            for b64 in imgs_b64:
+                content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
             payload = {
                 "model": self.config.vlm_model,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
-                        ],
-                    }
-                ],
-                "max_tokens": 256,
+                "messages": [{"role": "user", "content": content}],
+                "max_tokens": 512,
                 "temperature": 0.0,
+                "thinking": {"type": "disabled"},
+                "response_format": {"type": "json_object"},
+                "stream": False,
             }
             headers = {
                 "Content-Type": "application/json",
+                "Accept": "application/json",
                 "Authorization": f"Bearer {api_key}",
             }
             req = urllib.request.Request(
                 url,
-                data=json.dumps(payload).encode("utf-8"),
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                 headers=headers,
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=self.config.vlm_timeout_s) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
-            return str(body["choices"][0]["message"]["content"])
+            msg = body["choices"][0]["message"]
+            raw = msg.get("content") or msg.get("reasoning_content") or ""
+            return str(raw)
 
         payload = {
             "prompt": prompt,
-            "images": [img_b64],
+            "images": imgs_b64,
             "max_new_tokens": 256,
         }
         req = urllib.request.Request(
@@ -380,16 +457,22 @@ class GraspDiagnosisVLM:
             }
 
         in_gripper = bool(parsed.get("object_in_gripper", False))
+        tipped_over = bool(parsed.get("tipped_over", False))
         decision = str(parsed.get("decision", "RETURN_TO_POLICY")).strip().upper()
         target = parsed.get("target_object")
         reason = str(parsed.get("reason", "")).strip()
 
-        # Hard safety rule: never run grasp recovery if object is already held.
+        # Hard safety rules: never run grasp recovery if object is already held or tipped over.
         if in_gripper:
             decision = "RETURN_TO_POLICY"
             target = None
             if not reason:
                 reason = "Object is already held in the gripper; returning to base policy."
+        elif tipped_over:
+            decision = "RETURN_TO_POLICY"
+            target = None
+            if not reason:
+                reason = "Object is tipped over; returning to base policy (human intervention needed)."
 
         if decision in {"CONTINUE", "HUMAN_ESCALATE"}:
             decision = "RETURN_TO_POLICY"
@@ -418,6 +501,7 @@ class GraspDiagnosisVLM:
 
         return {
             "object_in_gripper": in_gripper,
+            "tipped_over": tipped_over,
             "decision": decision,
             "target_object": target,
             "reason": reason,
@@ -431,14 +515,34 @@ class GraspDiagnosisVLM:
         reason = str(parsed.get("reason", "")).strip()
         return {"completed": completed, "reason": reason}
 
-    def diagnose(self, image_rgb: np.ndarray, candidate_objects: list[str]) -> dict[str, Any]:
-        prompt = self._build_prompt(candidate_objects)
+    def diagnose(
+        self,
+        image_rgb: np.ndarray,
+        candidate_objects: list[str],
+        mode: str = "place_reset",
+    ) -> dict[str, Any]:
+        prompt = self._build_prompt(candidate_objects, mode=mode)
         raw_text = self._call_vlm_raw(prompt, image_rgb)
         return self._parse_response(raw_text, candidate_objects)
 
-    def verify_placement(self, image_rgb: np.ndarray, target_object: str) -> dict[str, Any]:
-        prompt = self._build_verify_prompt(target_object)
-        raw_text = self._call_vlm_raw(prompt, image_rgb)
+    def verify_placement(
+        self,
+        after_image_rgb: np.ndarray,
+        target_object: str,
+        before_image_rgb: np.ndarray | None = None,
+    ) -> dict[str, Any]:
+        images = [before_image_rgb, after_image_rgb] if before_image_rgb is not None else [after_image_rgb]
+        prompt = self._build_verify_prompt(target_object, has_before_image=before_image_rgb is not None)
+        raw_text = self._call_vlm_raw(prompt, images)
+        return self._parse_verify_response(raw_text)
+
+    def verify_grasp_lift(
+        self,
+        images_rgb: list[np.ndarray],
+        target_object: str,
+    ) -> dict[str, Any]:
+        prompt = self._build_verify_grasp_lift_prompt(target_object)
+        raw_text = self._call_vlm_raw(prompt, images_rgb)
         return self._parse_verify_response(raw_text)
 
 
@@ -537,19 +641,21 @@ class GraspPlannerWorkerClient:
         depth_m: np.ndarray,
         target_object: str,
         q_curr_rad: np.ndarray,
+        lift_height_m: float | None = None,
     ) -> dict[str, Any]:
         npz_path = self._save_rgbd_temp(color_bgr, depth_m)
         try:
-            return self._rpc(
-                {
-                    "cmd": "plan_wrist_look",
-                    "npz_path": npz_path,
-                    "target_object": target_object,
-                    "q_curr": np.asarray(q_curr_rad, dtype=np.float64).tolist(),
-                    "use_wrist": self.config.use_wrist,
-                    "handover_pos": list(self.config.handover_pos),
-                }
-            )
+            payload: dict[str, Any] = {
+                "cmd": "plan_wrist_look",
+                "npz_path": npz_path,
+                "target_object": target_object,
+                "q_curr": np.asarray(q_curr_rad, dtype=np.float64).tolist(),
+                "use_wrist": self.config.use_wrist,
+                "handover_pos": list(self.config.handover_pos),
+            }
+            if lift_height_m is not None:
+                payload["lift_height_m"] = float(lift_height_m)
+            return self._rpc(payload)
         finally:
             try:
                 os.unlink(npz_path)
@@ -563,19 +669,21 @@ class GraspPlannerWorkerClient:
         camera: str,
         target_object: str,
         q_curr_rad: np.ndarray,
+        lift_height_m: float | None = None,
     ) -> dict[str, Any]:
         npz_path = self._save_rgbd_temp(color_bgr, depth_m)
         try:
-            return self._rpc(
-                {
-                    "cmd": "plan_grasp",
-                    "npz_path": npz_path,
-                    "camera": camera,
-                    "target_object": target_object,
-                    "q_curr": np.asarray(q_curr_rad, dtype=np.float64).tolist(),
-                    "handover_pos": list(self.config.handover_pos),
-                }
-            )
+            payload: dict[str, Any] = {
+                "cmd": "plan_grasp",
+                "npz_path": npz_path,
+                "camera": camera,
+                "target_object": target_object,
+                "q_curr": np.asarray(q_curr_rad, dtype=np.float64).tolist(),
+                "handover_pos": list(self.config.handover_pos),
+            }
+            if lift_height_m is not None:
+                payload["lift_height_m"] = float(lift_height_m)
+            return self._rpc(payload)
         finally:
             try:
                 os.unlink(npz_path)
@@ -608,11 +716,24 @@ class GraspRecoveryController:
         *,
         task: str | None,
         worker: GraspPlannerWorkerClient,
+        task_profile_id: str | None = None,
     ) -> None:
         self.config = config
         self.task = task or ""
+        self.task_profile_id = task_profile_id
         self.worker = worker
+        self.recovery_mode = resolve_recovery_mode(config.mode, task_profile_id=task_profile_id, task=self.task)
+        self.effective_lift_height_m: float | None = (
+            float(config.lift_height_m)
+            if config.lift_height_m is not None
+            else (0.05 if self.recovery_mode == "grasp_lift" else None)
+        )
         self.candidate_objects = infer_candidate_objects(task, config.candidate_objects)
+        if self.recovery_mode == "grasp_lift" and config.detector == "yolo":
+            LOGGER.warning(
+                "[GraspRecovery] mode='grasp_lift' (e.g. insert_ring_onto_peg / 'blue ring') works best "
+                "with `--grasp_recovery.detector=qwen3vl`; YOLO-World may fail to detect 'blue ring'."
+            )
         self.vlm = GraspDiagnosisVLM(config, task=self.task)
 
         self.state: str = "IDLE"
@@ -630,7 +751,17 @@ class GraspRecoveryController:
         self._bg_error: str | None = None
         self._cancel_event = threading.Event()
         self._pending_grasp_plan: dict[str, Any] | None = None
+        self._pre_recovery_head_rgb: np.ndarray | None = None
         self._human_alert_logged: bool = False
+
+    def format_recovery_language(self, target_object: str | None = None) -> str:
+        target = target_object or self.target_object
+        if not target:
+            return "grasp_recovery"
+        if self.recovery_mode == "grasp_lift":
+            lift_cm = (self.effective_lift_height_m or 0.05) * 100.0
+            return f"grasp {target} and lift {lift_cm:.0f}cm for handover"
+        return f"grasp {target} and place 25cm in front of base"
 
     def begin_episode(self) -> None:
         self.abort()
@@ -664,6 +795,7 @@ class GraspRecoveryController:
         self._bg_result = None
         self._bg_error = None
         self._pending_grasp_plan = None
+        self._pre_recovery_head_rgb = None
         self.attempt_start_frame = None
         self.target_object = None
         self.current_stage = ""
@@ -755,8 +887,14 @@ class GraspRecoveryController:
         self.state = "DIAGNOSING"
         self.current_stage = "vlm_diagnose"
         img_copy = np.asarray(head_rgb, dtype=np.uint8).copy()
-        LOGGER.info("[GraspRecovery #%d] Running VLM diagnosis (%s)...", self.current_attempt_id, self.config.vlm_provider)
-        self._start_bg(self.vlm.diagnose, img_copy, list(self.candidate_objects))
+        self._pre_recovery_head_rgb = img_copy.copy()
+        LOGGER.info(
+            "[GraspRecovery #%d] Running VLM diagnosis (%s, mode=%s)...",
+            self.current_attempt_id,
+            self.config.vlm_provider,
+            self.recovery_mode,
+        )
+        self._start_bg(self.vlm.diagnose, img_copy, list(self.candidate_objects), self.recovery_mode)
 
     def _start_manual_review(self, diagnosis: dict[str, Any]) -> None:
         self.state = "AWAITING_REVIEW"
@@ -774,10 +912,12 @@ class GraspRecoveryController:
             print("  [Enter / y] 同意并执行 VLM 建议", flush=True)
             for idx, obj in enumerate(self.candidate_objects, start=1):
                 q_text = resolve_detector_query(obj, self.config.detector_query_override)
-                print(
-                    f"  [{idx}] 执行抓取技能: 抓取 '{obj}' (检测词: '{q_text}') 并放到正前方 20cm",
-                    flush=True,
-                )
+                if self.recovery_mode == "grasp_lift":
+                    lift_cm = (self.effective_lift_height_m or 0.05) * 100.0
+                    action_hint = f"抓取 '{obj}' (检测词: '{q_text}') 并抬高 {lift_cm:.0f}cm (不放下)"
+                else:
+                    action_hint = f"抓取 '{obj}' (检测词: '{q_text}') 并放到正前方 25cm"
+                print(f"  [{idx}] 执行抓取技能: {action_hint}", flush=True)
             return_choice_idx = len(self.candidate_objects) + 1
             print(f"  [{return_choice_idx} / p / c] 回到原始策略继续执行", flush=True)
             print("=" * 68, flush=True)
@@ -1051,6 +1191,7 @@ class GraspRecoveryController:
                 "wrist",
                 det_query,
                 q_curr,
+                self.effective_lift_height_m,
             )
             result["stage"] = self.current_stage
             return result
@@ -1078,14 +1219,18 @@ class GraspRecoveryController:
             result.update(action=act, hold_pose=False, stage=stage)
             return result
 
-        # 7. EXECUTING_GRASP -> Directly proceed to 20cm placement + release + retreat to q_obs
-        #    (Final verification is performed by the 2nd VLM once all grasp & place motions complete.)
+        # 7. EXECUTING_GRASP -> Branch by recovery_mode:
+        #    - "grasp_lift": stop at lifted pose (keep holding!) and run 2nd VLM verification immediately.
+        #    - "place_reset": place 20cm in front -> release -> retreat to q_obs -> run 2nd VLM verification.
         if self.state == "EXECUTING_GRASP":
             if self._queue:
                 stage, act = self._queue.popleft()
                 self.current_stage = stage
                 result.update(action=act, hold_pose=False, stage=stage)
                 return result
+
+            if self.recovery_mode == "grasp_lift":
+                return self._start_grasp_lift_verification(obs)
 
             plan = self._pending_grasp_plan or {}
             q_curr = obs_to_q_rad(obs)
@@ -1102,7 +1247,7 @@ class GraspRecoveryController:
             jl, ju, gr = self.worker.joint_lower, self.worker.joint_upper, self.worker.gripper_range_m
 
             LOGGER.info(
-                "[GraspRecovery #%d] Lift completed (gripper=%.1fmm). Placing object 20cm in front of base and releasing...",
+                "[GraspRecovery #%d] Lift completed (gripper=%.1fmm). Placing object 25cm in front of base and releasing...",
                 self.current_attempt_id,
                 obs_gripper_mm(obs),
             )
@@ -1192,13 +1337,24 @@ class GraspRecoveryController:
             self.state = "VERIFYING_PLACEMENT"
             self.current_stage = "vlm_verify"
             img_copy = np.asarray(head_rgb, dtype=np.uint8).copy()
+            before_img = (
+                self._pre_recovery_head_rgb.copy()
+                if self._pre_recovery_head_rgb is not None
+                else None
+            )
             LOGGER.info(
-                "[GraspRecovery #%d] Running 2nd VLM verification (%s) for '%s' placed 20cm in front...",
+                "[GraspRecovery #%d] Running 2nd VLM verification (%s, %s) for '%s'...",
                 self.current_attempt_id,
                 self.config.vlm_provider,
+                "before+after" if before_img is not None else "after-only",
                 self.target_object,
             )
-            self._start_bg(self.vlm.verify_placement, img_copy, self.target_object or "object")
+            self._start_bg(
+                self.vlm.verify_placement,
+                img_copy,
+                self.target_object or "object",
+                before_img,
+            )
             result["stage"] = self.current_stage
             return result
 
@@ -1228,19 +1384,29 @@ class GraspRecoveryController:
             self.cooldown_until_t = time.monotonic() + self.config.post_handover_cooldown_s
             result["handover_complete"] = True
             if completed:
+                done_msg = (
+                    f"已成功夹起并抬高 '{self.target_object}'"
+                    if self.recovery_mode == "grasp_lift"
+                    else f"已成功将 '{self.target_object}' 放置到机械臂正前方 25cm 处"
+                )
                 LOGGER.warning(
-                    "\n[GraspRecovery #%d] >>> 已完成：VLM 确认 '%s' 已成功放置到机械臂正前方 20cm 处 (%s)，切回原始策略！ <<<",
+                    "\n[GraspRecovery #%d] >>> 已完成：VLM 确认 %s (%s)，切回原始策略！ <<<",
                     self.current_attempt_id,
-                    self.target_object,
+                    done_msg,
                     v_reason,
                 )
                 result["outcome_update"] = 1
                 result["stage"] = "verify_success_return"
             else:
+                fail_msg = (
+                    f"未能成功夹起 '{self.target_object}'"
+                    if self.recovery_mode == "grasp_lift"
+                    else f"'{self.target_object}' 未成功放置到位"
+                )
                 LOGGER.warning(
-                    "\n[GraspRecovery #%d] >>> 未完成：VLM 判定 '%s' 未成功放置到位 (%s)！已切回原始策略，提示需要人工干预（请按 'i' 键接管）！ <<<",
+                    "\n[GraspRecovery #%d] >>> 未完成：VLM 判定 %s (%s)！已切回原始策略，提示需要人工干预（请按 'i' 键接管）！ <<<",
                     self.current_attempt_id,
-                    self.target_object,
+                    fail_msg,
                     v_reason,
                 )
                 result["outcome_update"] = 0
@@ -1276,11 +1442,18 @@ class GraspRecoveryController:
         reason = str(decision_dict.get("reason", ""))
 
         if decision in {"RETURN_TO_POLICY", "CONTINUE"} or not decision_dict.get("target_object"):
-            LOGGER.info(
-                "[GraspRecovery #%d] Returning to base policy (%s).",
-                self.current_attempt_id,
-                reason or decision,
-            )
+            if decision_dict.get("tipped_over"):
+                LOGGER.warning(
+                    "\n[GraspRecovery #%d] >>> VLM 检测到物体翻倒 (%s)！已切回原始策略，提示需要人工干预（请按 'i' 键扶正）！ <<<",
+                    self.current_attempt_id,
+                    reason or "tipped over",
+                )
+            else:
+                LOGGER.info(
+                    "[GraspRecovery #%d] Returning to base policy (%s).",
+                    self.current_attempt_id,
+                    reason or decision,
+                )
             self.state = "IDLE"
             self.cooldown_until_t = time.monotonic() + self.config.post_handover_cooldown_s
             result["cancelled_to_policy"] = True
@@ -1312,6 +1485,49 @@ class GraspRecoveryController:
             head_depth_m,
             det_query,
             q_curr,
+            self.effective_lift_height_m,
         )
         result["stage"] = self.current_stage
+        return result
+
+    def _start_grasp_lift_verification(self, obs: dict[str, Any]) -> dict[str, Any]:
+        """In `grasp_lift` mode, verify object is held & lifted using head (+ wrist) images."""
+        result: dict[str, Any] = {
+            "action": None,
+            "hold_pose": True,
+            "stage": "vlm_verify",
+            "handover_complete": False,
+            "cancelled_to_policy": False,
+            "outcome_update": None,
+        }
+        images: list[np.ndarray] = []
+        head_rgb = obs.get(self.config.head_camera_key)
+        if head_rgb is not None:
+            images.append(np.asarray(head_rgb, dtype=np.uint8).copy())
+        wrist_rgb = obs.get(self.config.wrist_camera_key)
+        if wrist_rgb is not None:
+            images.append(np.asarray(wrist_rgb, dtype=np.uint8).copy())
+        if not images:
+            LOGGER.warning(
+                "[GraspRecovery #%d] 未找到相机画面，无法执行 VLM 夹持验证；切回原始策略并提示需要人工干预（请按 'i' 接管）！",
+                self.current_attempt_id,
+            )
+            self.state = "IDLE"
+            self.cooldown_until_t = time.monotonic() + self.config.post_handover_cooldown_s
+            result["handover_complete"] = True
+            result["outcome_update"] = 0
+            result["stage"] = "verify_failed_return"
+            return result
+
+        self.state = "VERIFYING_PLACEMENT"
+        self.current_stage = "vlm_verify"
+        LOGGER.info(
+            "[GraspRecovery #%d] Lift completed (gripper=%.1fmm). Running 2nd VLM grasp-lift verification (%s, %d view(s)) for '%s'...",
+            self.current_attempt_id,
+            obs_gripper_mm(obs),
+            self.config.vlm_provider,
+            len(images),
+            self.target_object,
+        )
+        self._start_bg(self.vlm.verify_grasp_lift, images, self.target_object or "object")
         return result

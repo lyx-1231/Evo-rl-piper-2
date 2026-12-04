@@ -769,6 +769,7 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
                 grasp_recovery_cfg,
                 task=cfg.dataset.single_task,
                 worker=grasp_recovery_worker,
+                task_profile_id=task_profile.profile_id,
             )
 
         listener, events = init_keyboard_listener(

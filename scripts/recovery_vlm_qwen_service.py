@@ -97,7 +97,9 @@ class QwenRuntime:
         raw = self.processor.batch_decode(
             trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False
         )[0]
-        if request["prompt_mode"] == "completion_expectation":
+        if request["prompt_mode"] == "raw":
+            result = {"text": raw}
+        elif request["prompt_mode"] == "completion_expectation":
             result = parse_completion_result(raw)
         else:
             result = parse_result(
@@ -113,6 +115,23 @@ class QwenRuntime:
 def _validate_request(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("request body must be a JSON object")
+    # Support direct prompt + base64 images requests from grasp_recovery.py
+    if isinstance(payload.get("prompt"), str) and isinstance(payload.get("images"), list):
+        prompt = payload["prompt"].strip()
+        images = payload["images"]
+        max_new_tokens = payload.get("max_new_tokens", 512)
+        if not prompt:
+            raise ValueError("prompt must be non-empty")
+        if not images or not all(isinstance(img, str) and img for img in images):
+            raise ValueError("images must be a non-empty list of base64 image strings")
+        if not isinstance(max_new_tokens, int) or isinstance(max_new_tokens, bool) or not 32 <= max_new_tokens <= 512:
+            raise ValueError("max_new_tokens must be an integer between 32 and 512")
+        return {
+            "prompt_mode": "raw",
+            "prompt": prompt,
+            "frames": [{"image": img} for img in images],
+            "max_new_tokens": max_new_tokens,
+        }
     task = payload.get("task")
     frames = payload.get("frames")
     trigger_events = payload.get("trigger_events", [])
@@ -185,6 +204,11 @@ def _build_content(request: dict[str, Any]) -> list[dict[str, Any]]:
     images = [_decode_image(frame["image"]) for frame in request["frames"]]
     for image in images:
         image.thumbnail((640, 640), Image.Resampling.LANCZOS)
+    if request["prompt_mode"] == "raw":
+        content: list[dict[str, Any]] = [{"type": "text", "text": request["prompt"]}]
+        for image in images:
+            content.append({"type": "image", "image": image})
+        return content
     if request["prompt_mode"] == "completion_expectation":
         return [
             {

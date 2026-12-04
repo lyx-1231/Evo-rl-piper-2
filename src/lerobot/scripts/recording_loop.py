@@ -2576,8 +2576,8 @@ def record_loop(
             if "complementary_info.recovery_language" in dataset.features:
                 frame["complementary_info.recovery_language"] = (
                     (
-                        f"grasp {grasp_recovery_target} and place 20cm in front of base"
-                        if grasp_recovery_target
+                        grasp_recovery_controller.format_recovery_language(grasp_recovery_target)
+                        if grasp_recovery_controller is not None
                         else "grasp_recovery"
                     )
                     if grasp_recovery_active

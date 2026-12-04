@@ -42,17 +42,20 @@ class _FakeWorker:
         self.gripper_range_m = (0.0, 0.07)
         self.flat_gripper_close_duration_s = 0.2
         self.seen_queries: list[str] = []
+        self.seen_lift_heights: list[float | None] = []
 
-    def plan_wrist_look(self, color_bgr, depth_m, target_object, q_curr_rad):
+    def plan_wrist_look(self, color_bgr, depth_m, target_object, q_curr_rad, lift_height_m=None):
         self.seen_queries.append(target_object)
+        self.seen_lift_heights.append(lift_height_m)
         return {
             "ok": True,
             "needs_wrist_capture": True,
             "q_look": [0.1, 0.5, -0.6, 0.0, 0.85, 0.0],
         }
 
-    def plan_grasp(self, color_bgr, depth_m, camera, target_object, q_curr_rad):
+    def plan_grasp(self, color_bgr, depth_m, camera, target_object, q_curr_rad, lift_height_m=None):
         self.seen_queries.append(target_object)
+        self.seen_lift_heights.append(lift_height_m)
         return {
             "ok": True,
             "open_width": 0.06,
@@ -99,11 +102,17 @@ def test_infer_candidate_objects_and_kettle_cup_mapping() -> None:
 def test_vlm_two_option_guard_returns_to_policy_when_object_in_gripper() -> None:
     cfg = GraspRecoveryConfig(enable=True)
     vlm = GraspDiagnosisVLM(cfg, task="Put the kettle in the center of the green plate.")
-    raw = '{"object_in_gripper": true, "decision": "GRASP_RECOVERY", "target_object": "kettle", "reason": "held"}'
+    raw = '{"object_in_gripper": true, "tipped_over": false, "decision": "GRASP_RECOVERY", "target_object": "kettle", "reason": "held"}'
     parsed = vlm._parse_response(raw, ["kettle"])
     assert parsed["object_in_gripper"] is True
     assert parsed["decision"] == "RETURN_TO_POLICY"
     assert parsed["target_object"] is None
+
+    raw_tipped = '{"object_in_gripper": false, "tipped_over": true, "decision": "GRASP_RECOVERY", "target_object": "kettle", "reason": "tipped"}'
+    parsed_tipped = vlm._parse_response(raw_tipped, ["kettle"])
+    assert parsed_tipped["tipped_over"] is True
+    assert parsed_tipped["decision"] == "RETURN_TO_POLICY"
+    assert parsed_tipped["target_object"] is None
 
 
 def test_kettle_full_cycle_queries_cup_places_20cm_and_verifies_with_vlm() -> None:
@@ -118,16 +127,22 @@ def test_kettle_full_cycle_queries_cup_places_20cm_and_verifies_with_vlm() -> No
     ctrl = GraspRecoveryController(
         cfg, task="Put the kettle in the center of the green plate.", worker=worker
     )
-    ctrl.vlm.diagnose = lambda img, objs: {
+    ctrl.vlm.diagnose = lambda img, objs, mode="place_reset": {
         "object_in_gripper": False,
         "decision": "GRASP_RECOVERY",
         "target_object": "kettle",
         "reason": "kettle upright on table",
     }
-    ctrl.vlm.verify_placement = lambda img, obj: {
-        "completed": True,
-        "reason": "kettle is upright 20cm in front of base",
-    }
+    before_seen: list[bool] = []
+
+    def _fake_verify_placement(after_img, obj, before_img=None):
+        before_seen.append(before_img is not None)
+        return {
+            "completed": True,
+            "reason": "kettle moved upright into front area",
+        }
+
+    ctrl.vlm.verify_placement = _fake_verify_placement
     robot = _FakeRobot()
     obs = _make_obs(gripper_mm=32.0)
 
@@ -153,6 +168,7 @@ def test_kettle_full_cycle_queries_cup_places_20cm_and_verifies_with_vlm() -> No
 
     assert handover_done is True
     assert ctrl.state == "IDLE"
+    assert before_seen == [True]
     assert worker.seen_queries == ["cup", "cup"]
     for required_stage in ("place_above", "place_down", "release_gripper", "retreat_after_place", "vlm_verify"):
         assert required_stage in stages_seen, f"Missing stage {required_stage}"
@@ -169,13 +185,13 @@ def test_kettle_verify_failure_returns_to_policy_with_outcome_zero() -> None:
     ctrl = GraspRecoveryController(
         cfg, task="Put the kettle in the center of the green plate.", worker=_FakeWorker()
     )
-    ctrl.vlm.diagnose = lambda img, objs: {
+    ctrl.vlm.diagnose = lambda img, objs, mode="place_reset": {
         "object_in_gripper": False,
         "decision": "GRASP_RECOVERY",
         "target_object": "kettle",
         "reason": "kettle upright on table",
     }
-    ctrl.vlm.verify_placement = lambda img, obj: {
+    ctrl.vlm.verify_placement = lambda after_img, obj, before_img=None: {
         "completed": False,
         "reason": "kettle still off-center",
     }
@@ -197,6 +213,66 @@ def test_kettle_verify_failure_returns_to_policy_with_outcome_zero() -> None:
     assert ctrl.state == "IDLE"
 
 
+def test_insert_ring_grasp_lift_mode_lifts_5cm_and_verifies_without_releasing() -> None:
+    cfg = GraspRecoveryConfig(
+        enable=True,
+        mode="auto",
+        review_mode="auto",
+        detector="qwen3vl",
+        segment_duration_s=0.1,
+        settle_s=0.05,
+    )
+    worker = _FakeWorker()
+    ctrl = GraspRecoveryController(
+        cfg,
+        task="Insert the ring onto the peg.",
+        worker=worker,
+        task_profile_id="insert_ring_onto_peg",
+    )
+    assert ctrl.recovery_mode == "grasp_lift"
+    assert np.isclose(ctrl.effective_lift_height_m, 0.05)
+    assert ctrl.candidate_objects == ["blue ring"]
+
+    ctrl.vlm.diagnose = lambda img, objs, mode="grasp_lift": {
+        "object_in_gripper": False,
+        "decision": "GRASP_RECOVERY",
+        "target_object": "blue ring",
+        "reason": "blue ring on table",
+    }
+    verify_view_counts: list[int] = []
+
+    def _fake_verify(images, obj):
+        verify_view_counts.append(len(images))
+        return {"completed": True, "reason": "blue ring held in gripper off table"}
+
+    ctrl.vlm.verify_grasp_lift = _fake_verify
+    robot = _FakeRobot()
+    obs = _make_obs(gripper_mm=15.0)
+    ctrl.trigger(obs, fps=20, frame_index=0, force=True)
+
+    stages_seen: set[str] = set()
+    done = False
+    for _ in range(500):
+        step = ctrl.step(obs, robot, fps=20)
+        stages_seen.add(step["stage"])
+        if step["handover_complete"]:
+            done = True
+            assert step["outcome_update"] == 1
+            break
+        time.sleep(0.002)
+
+    assert done is True
+    assert ctrl.state == "IDLE"
+    assert worker.seen_queries == ["blue ring", "blue ring"]
+    assert worker.seen_lift_heights == [0.05, 0.05]
+    assert verify_view_counts == [2]  # head + wrist views
+    assert "lift_object" in stages_seen
+    assert "vlm_verify" in stages_seen
+    assert "place_down" not in stages_seen
+    assert "release_gripper" not in stages_seen
+    assert ctrl.format_recovery_language("blue ring") == "grasp blue ring and lift 5cm for handover"
+
+
 def test_no_mid_execution_gripper_abort_runs_full_motion_then_vlm_verifies() -> None:
     cfg = GraspRecoveryConfig(
         enable=True,
@@ -207,13 +283,13 @@ def test_no_mid_execution_gripper_abort_runs_full_motion_then_vlm_verifies() -> 
     ctrl = GraspRecoveryController(
         cfg, task="Put the kettle in the center of the green plate.", worker=_FakeWorker()
     )
-    ctrl.vlm.diagnose = lambda img, objs: {
+    ctrl.vlm.diagnose = lambda img, objs, mode="place_reset": {
         "object_in_gripper": False,
         "decision": "GRASP_RECOVERY",
         "target_object": "kettle",
         "reason": "kettle on table",
     }
-    ctrl.vlm.verify_placement = lambda img, obj: {
+    ctrl.vlm.verify_placement = lambda after_img, obj, before_img=None: {
         "completed": False,
         "reason": "kettle not placed at front 20cm",
     }
@@ -235,3 +311,63 @@ def test_no_mid_execution_gripper_abort_runs_full_motion_then_vlm_verifies() -> 
 
     assert done is True
     assert ctrl.state == "IDLE"
+
+
+def test_insert_ring_grasp_lift_mode_lifts_5cm_and_verifies_without_releasing() -> None:
+    cfg = GraspRecoveryConfig(
+        enable=True,
+        mode="auto",
+        review_mode="auto",
+        detector="qwen3vl",
+        segment_duration_s=0.1,
+        settle_s=0.05,
+    )
+    worker = _FakeWorker()
+    ctrl = GraspRecoveryController(
+        cfg,
+        task="Insert the ring onto the peg.",
+        worker=worker,
+        task_profile_id="insert_ring_onto_peg",
+    )
+    assert ctrl.recovery_mode == "grasp_lift"
+    assert np.isclose(ctrl.effective_lift_height_m, 0.05)
+    assert ctrl.candidate_objects == ["blue ring"]
+
+    ctrl.vlm.diagnose = lambda img, objs, mode="grasp_lift": {
+        "object_in_gripper": False,
+        "decision": "GRASP_RECOVERY",
+        "target_object": "blue ring",
+        "reason": "blue ring on table",
+    }
+    verify_view_counts: list[int] = []
+
+    def _fake_verify(images, obj):
+        verify_view_counts.append(len(images))
+        return {"completed": True, "reason": "blue ring held in gripper off table"}
+
+    ctrl.vlm.verify_grasp_lift = _fake_verify
+    robot = _FakeRobot()
+    obs = _make_obs(gripper_mm=15.0)
+    ctrl.trigger(obs, fps=20, frame_index=0, force=True)
+
+    stages_seen: set[str] = set()
+    done = False
+    for _ in range(500):
+        step = ctrl.step(obs, robot, fps=20)
+        stages_seen.add(step["stage"])
+        if step["handover_complete"]:
+            done = True
+            assert step["outcome_update"] == 1
+            break
+        time.sleep(0.002)
+
+    assert done is True
+    assert ctrl.state == "IDLE"
+    assert worker.seen_queries == ["blue ring", "blue ring"]
+    assert worker.seen_lift_heights == [0.05, 0.05]
+    assert verify_view_counts == [2]  # head + wrist views
+    assert "lift_object" in stages_seen
+    assert "vlm_verify" in stages_seen
+    assert "place_down" not in stages_seen
+    assert "release_gripper" not in stages_seen
+    assert ctrl.format_recovery_language("blue ring") == "grasp blue ring and lift 5cm for handover"
