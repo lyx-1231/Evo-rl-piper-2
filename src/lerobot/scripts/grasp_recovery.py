@@ -103,6 +103,9 @@ class GraspRecoveryConfig:
     # Optional vertical lift height (metres) after grasping.
     # Defaults to 0.05m in `grasp_lift` mode, or uses real_piper_head.yaml's lift_height in `place_reset`.
     lift_height_m: float | None = None
+    # Optional vertical Z offset (metres) applied to the final grasp TCP pose (negative = lower).
+    # Defaults to -0.005m (5 mm lower, clamped safely >= z_table) in `grasp_lift` mode for thin rings; 0.0 in `place_reset`.
+    grasp_z_offset_m: float | None = None
     # Which detector sources may auto-trigger grasp_recovery:
     # - "vlac" (default): only VLAC stall/progress events auto-trigger; SAM2 placement_misaligned prompts human ('i').
     # - "none": never auto-trigger; operator manually presses 'b' for grasp_recovery or 'i' for human takeover.
@@ -153,6 +156,10 @@ class GraspRecoveryConfig:
             not np.isfinite(self.lift_height_m) or self.lift_height_m <= 0
         ):
             raise ValueError("grasp_recovery.lift_height_m must be positive and finite when provided.")
+        if self.grasp_z_offset_m is not None and (
+            not np.isfinite(self.grasp_z_offset_m) or not -0.03 <= self.grasp_z_offset_m <= 0.03
+        ):
+            raise ValueError("grasp_recovery.grasp_z_offset_m must be finite and within [-0.03, 0.03] metres.")
         if self.review_mode not in {"auto", "manual"}:
             raise ValueError("grasp_recovery.review_mode must be 'auto' or 'manual'.")
         if self.auto_trigger_sources not in {"vlac", "none", "all"}:
@@ -650,6 +657,7 @@ class GraspPlannerWorkerClient:
         target_object: str,
         q_curr_rad: np.ndarray,
         lift_height_m: float | None = None,
+        grasp_z_offset_m: float = 0.0,
     ) -> dict[str, Any]:
         npz_path = self._save_rgbd_temp(color_bgr, depth_m)
         try:
@@ -660,6 +668,7 @@ class GraspPlannerWorkerClient:
                 "q_curr": np.asarray(q_curr_rad, dtype=np.float64).tolist(),
                 "use_wrist": self.config.use_wrist,
                 "handover_pos": list(self.config.handover_pos),
+                "grasp_z_offset_m": float(grasp_z_offset_m),
             }
             if lift_height_m is not None:
                 payload["lift_height_m"] = float(lift_height_m)
@@ -678,6 +687,7 @@ class GraspPlannerWorkerClient:
         target_object: str,
         q_curr_rad: np.ndarray,
         lift_height_m: float | None = None,
+        grasp_z_offset_m: float = 0.0,
     ) -> dict[str, Any]:
         npz_path = self._save_rgbd_temp(color_bgr, depth_m)
         try:
@@ -688,6 +698,7 @@ class GraspPlannerWorkerClient:
                 "target_object": target_object,
                 "q_curr": np.asarray(q_curr_rad, dtype=np.float64).tolist(),
                 "handover_pos": list(self.config.handover_pos),
+                "grasp_z_offset_m": float(grasp_z_offset_m),
             }
             if lift_height_m is not None:
                 payload["lift_height_m"] = float(lift_height_m)
@@ -735,6 +746,11 @@ class GraspRecoveryController:
             float(config.lift_height_m)
             if config.lift_height_m is not None
             else (0.05 if self.recovery_mode == "grasp_lift" else None)
+        )
+        self.effective_grasp_z_offset_m: float = (
+            float(config.grasp_z_offset_m)
+            if config.grasp_z_offset_m is not None
+            else (-0.005 if self.recovery_mode == "grasp_lift" else 0.0)
         )
         self.candidate_objects = infer_candidate_objects(task, config.candidate_objects)
         if self.recovery_mode == "grasp_lift" and config.detector == "yolo":
@@ -1217,6 +1233,7 @@ class GraspRecoveryController:
                 det_query,
                 q_curr,
                 self.effective_lift_height_m,
+                self.effective_grasp_z_offset_m,
             )
             result.update(is_grasp_motion=True, stage=self.current_stage)
             return result
@@ -1513,6 +1530,7 @@ class GraspRecoveryController:
             det_query,
             q_curr,
             self.effective_lift_height_m,
+            self.effective_grasp_z_offset_m,
         )
         result["stage"] = self.current_stage
         return result

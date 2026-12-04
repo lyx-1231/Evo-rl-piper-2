@@ -44,7 +44,7 @@ class _FakeWorker:
         self.seen_queries: list[str] = []
         self.seen_lift_heights: list[float | None] = []
 
-    def plan_wrist_look(self, color_bgr, depth_m, target_object, q_curr_rad, lift_height_m=None):
+    def plan_wrist_look(self, color_bgr, depth_m, target_object, q_curr_rad, lift_height_m=None, grasp_z_offset_m=0.0):
         self.seen_queries.append(target_object)
         self.seen_lift_heights.append(lift_height_m)
         return {
@@ -53,7 +53,7 @@ class _FakeWorker:
             "q_look": [0.1, 0.5, -0.6, 0.0, 0.85, 0.0],
         }
 
-    def plan_grasp(self, color_bgr, depth_m, camera, target_object, q_curr_rad, lift_height_m=None):
+    def plan_grasp(self, color_bgr, depth_m, camera, target_object, q_curr_rad, lift_height_m=None, grasp_z_offset_m=0.0):
         self.seen_queries.append(target_object)
         self.seen_lift_heights.append(lift_height_m)
         return {
@@ -246,6 +246,7 @@ def test_insert_ring_grasp_lift_mode_lifts_5cm_and_verifies_without_releasing() 
     )
     assert ctrl.recovery_mode == "grasp_lift"
     assert np.isclose(ctrl.effective_lift_height_m, 0.05)
+    assert np.isclose(ctrl.effective_grasp_z_offset_m, -0.005)
     assert ctrl.candidate_objects == ["blue ring"]
 
     ctrl.vlm.diagnose = lambda img, objs, mode="grasp_lift": {
@@ -346,6 +347,7 @@ def test_insert_ring_grasp_lift_mode_lifts_5cm_and_verifies_without_releasing() 
     )
     assert ctrl.recovery_mode == "grasp_lift"
     assert np.isclose(ctrl.effective_lift_height_m, 0.05)
+    assert np.isclose(ctrl.effective_grasp_z_offset_m, -0.005)
     assert ctrl.candidate_objects == ["blue ring"]
 
     ctrl.vlm.diagnose = lambda img, objs, mode="grasp_lift": {
