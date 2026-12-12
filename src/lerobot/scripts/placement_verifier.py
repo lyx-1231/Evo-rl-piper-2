@@ -35,7 +35,9 @@ class PlacementConfig:
     target_query: str = "green plate"
     base_query: str = "white rectangular base"
     relation: str = "center_distance"
+    distance_metric: str = "relative"
     center_distance_threshold_px: float = 12.0
+    center_distance_ratio_threshold: float = 0.38
     ring_center_tolerance_px: float = 10.0
     ring_min_depth: float = 0.20
     ring_seat_tolerance_px: float = 8.0
@@ -88,10 +90,12 @@ class PlacementConfig:
             raise ValueError("Placement object queries must not be empty")
         if self.relation not in {"center_distance", "centered_on", "inside_on", "ring_on_peg"}:
             raise ValueError("placement.relation must be center_distance or ring_on_peg")
+        if self.distance_metric not in {"pixel", "relative"}:
+            raise ValueError("placement.distance_metric must be 'pixel' or 'relative'")
         if self.relation == "ring_on_peg" and not self.base_query.strip():
             raise ValueError("placement.base_query must not be empty for ring_on_peg")
         for name in ("prepare_interval_s", "sample_interval_s", "confirm_s", "center_distance_threshold_px",
-                     "ring_center_tolerance_px", "ring_stability_px",
+                     "center_distance_ratio_threshold", "ring_center_tolerance_px", "ring_stability_px",
                      "redetect_interval_s", "localization_timeout_s",
                      "max_result_age_s", "startup_timeout_s", "inference_timeout_s"):
             if not math.isfinite(getattr(self, name)) or getattr(self, name) <= 0:
@@ -182,7 +186,41 @@ class PlacementMonitor:
         self.last_valid_at = timestamp
         distance = float(np.linalg.norm(base - target))
         result["distance_px"] = distance
-        verdict = "success" if distance <= self.config.center_distance_threshold_px else "fail"
+        distance_rel = None
+        raw_axes = result.get("target_axes")
+        raw_rot = result.get("target_rotation")
+        if raw_axes is not None and raw_rot is not None:
+            try:
+                axes = np.asarray(raw_axes, dtype=float)
+                rot = np.asarray(raw_rot, dtype=float)
+            except (TypeError, ValueError):
+                axes, rot = np.empty(0), np.empty(0)
+            if (
+                axes.shape == (2,)
+                and rot.shape == (2, 2)
+                and np.isfinite(axes).all()
+                and np.isfinite(rot).all()
+                and (axes > 0).all()
+            ):
+                distance_rel = float(np.linalg.norm(((base - target) @ rot) / axes))
+        elif "distance_rel" in result and result["distance_rel"] is not None:
+            try:
+                cand_rel = float(result["distance_rel"])
+            except (TypeError, ValueError):
+                cand_rel = float("nan")
+            if not isinstance(result["distance_rel"], bool) and math.isfinite(cand_rel) and cand_rel >= 0:
+                distance_rel = cand_rel
+        if distance_rel is not None:
+            result["distance_rel"] = distance_rel
+        if self.config.distance_metric == "relative":
+            if distance_rel is None:
+                self.history.clear()
+                self.state = "reacquiring"
+                self.check_timeout(timestamp)
+                return self.state
+            verdict = "success" if distance_rel <= self.config.center_distance_ratio_threshold else "fail"
+        else:
+            verdict = "success" if distance <= self.config.center_distance_threshold_px else "fail"
         result["verdict"] = verdict
         if self.history and self.history[-1][1] != verdict:
             self.history.clear()
@@ -358,8 +396,20 @@ class PlacementVerifier:
                     self.config.ring_min_blue_fraction,
                 )
             else:
-                LOGGER.debug("Placement ready: %s -> %s, center_distance_threshold_px=%.1f; shared RGB frames only",
-                             self.config.source_query, self.config.target_query, self.config.center_distance_threshold_px)
+                if self.config.distance_metric == "relative":
+                    LOGGER.debug(
+                        "Placement ready (relative): %s -> %s, center_distance_ratio_threshold=%.3f; shared RGB frames only",
+                        self.config.source_query,
+                        self.config.target_query,
+                        self.config.center_distance_ratio_threshold,
+                    )
+                else:
+                    LOGGER.debug(
+                        "Placement ready (pixel): %s -> %s, center_distance_threshold_px=%.1f; shared RGB frames only",
+                        self.config.source_query,
+                        self.config.target_query,
+                        self.config.center_distance_threshold_px,
+                    )
                 if self.config.relation != "center_distance":
                     LOGGER.debug("Placement：旧 relation=%s 已由中心距离判据替代。", self.config.relation)
         except BaseException:
@@ -452,6 +502,18 @@ class PlacementVerifier:
                         age,
                         result.get("inference_s", 0),
                     )
+                elif self.config.distance_metric == "relative":
+                    LOGGER.debug(
+                        "Placement state=%s, distance_rel=%s, ratio_threshold=%.3f, distance_px=%s, base=%s, target=%s, age=%.2fs, infer=%.2fs",
+                        state,
+                        result.get("distance_rel"),
+                        self.config.center_distance_ratio_threshold,
+                        result.get("distance_px"),
+                        result.get("base_center"),
+                        result.get("target_center"),
+                        age,
+                        result.get("inference_s", 0),
+                    )
                 else:
                     LOGGER.debug("Placement state=%s, distance_px=%s, threshold_px=%.1f, base=%s, target=%s, age=%.2fs, infer=%.2fs",
                                  state, result.get("distance_px"), self.config.center_distance_threshold_px,
@@ -464,6 +526,13 @@ class PlacementVerifier:
                         result.get("seat_clearance", 0.0),
                         result.get("stable_motion_px", 0.0),
                     )
+                elif self.config.distance_metric == "relative":
+                    LOGGER.info(
+                        "Placement success：物体已放准，相对中心距离 %.3f ≤ %.3f (%.1fpx)。",
+                        result["distance_rel"],
+                        self.config.center_distance_ratio_threshold,
+                        result["distance_px"],
+                    )
                 else:
                     LOGGER.info("Placement success：物体已放准，中心距离 %.1fpx ≤ %.1fpx。",
                                 result["distance_px"], self.config.center_distance_threshold_px)
@@ -475,6 +544,13 @@ class PlacementVerifier:
                         result.get("horizontal_offset", float("nan")),
                         result.get("seat_clearance", float("nan")),
                         result.get("seated"),
+                    )
+                elif self.config.distance_metric == "relative":
+                    LOGGER.warning(
+                        "需要人工干预：放置偏移超过允许范围，相对中心距离 %.3f > %.3f (%.1fpx)。",
+                        result["distance_rel"],
+                        self.config.center_distance_ratio_threshold,
+                        result["distance_px"],
                     )
                 else:
                     LOGGER.warning("需要人工干预：放置偏移超过允许范围，中心距离 %.1fpx > %.1fpx。",

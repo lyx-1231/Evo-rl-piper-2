@@ -22,7 +22,7 @@ def evidence(timestamp, distance=20, **kwargs):
 
 class PlacementMonitorTest(unittest.TestCase):
     def setUp(self):
-        self.monitor = PlacementMonitor(PlacementConfig())
+        self.monitor = PlacementMonitor(PlacementConfig(distance_metric="pixel"))
         self.monitor.trigger(0)
 
     def test_no_judgment_without_trigger(self):
@@ -77,6 +77,48 @@ class PlacementMonitorTest(unittest.TestCase):
             self.assertEqual(self.monitor.update(dict(evidence(1), base_center=value)), "reacquiring")
 
 
+class RelativePlacementMonitorTest(unittest.TestCase):
+    def setUp(self):
+        self.cfg = PlacementConfig()
+        self.assertEqual(self.cfg.distance_metric, "relative")
+        self.assertAlmostEqual(self.cfg.center_distance_ratio_threshold, 0.38)
+        self.monitor = PlacementMonitor(self.cfg)
+        self.monitor.trigger(0)
+
+    def _rel_evidence(self, timestamp, dx_px, dy_px=0.0, axes=(50.0, 30.0)):
+        return dict(
+            timestamp=timestamp,
+            verify=True,
+            base_center=[100.0 + dx_px, 100.0 + dy_px],
+            target_center=[100.0, 100.0],
+            target_axes=list(axes),
+            target_rotation=[[1.0, 0.0], [0.0, 1.0]],
+            verdict="ignored_by_client",
+            reason="test",
+        )
+
+    def test_anisotropic_ellipse_relative_threshold_is_perspective_invariant(self):
+        # dx=15px on semi-axis 50px -> distance_rel = 0.30 <= 0.33 -> success (even though 15px > 12px!)
+        for ts in range(3):
+            res = self._rel_evidence(ts, dx_px=15.0, dy_px=0.0, axes=(50.0, 30.0))
+            state = self.monitor.update(res)
+        self.assertEqual(state, "success")
+        self.assertAlmostEqual(res["distance_rel"], 0.30, places=5)
+        self.assertAlmostEqual(res["distance_px"], 15.0, places=5)
+
+        # dy=12px on minor semi-axis 30px -> distance_rel = 12/30 = 0.40 > 0.38 -> fail
+        self.monitor.reset()
+        self.monitor.trigger(0)
+        for ts in range(4):
+            res = self._rel_evidence(ts, dx_px=0.0, dy_px=12.0, axes=(50.0, 30.0))
+            state = self.monitor.update(res)
+        self.assertEqual(state, "fail")
+        self.assertAlmostEqual(res["distance_rel"], 12.0 / 30.0, places=5)
+
+    def test_missing_target_axes_in_relative_mode_reacquires(self):
+        self.assertEqual(self.monitor.update(evidence(1, distance=0)), "reacquiring")
+
+
 WORKER = '''import base64, json, sys
 config = json.loads(sys.stdin.readline())
 print(json.dumps(dict(type='ready', protocol_version=2, decision_method='center_distance')), flush=True)
@@ -98,7 +140,8 @@ class PlacementProcessTest(unittest.TestCase):
         worker = root / "worker.py"
         worker.write_text(WORKER)
         config = PlacementConfig(python_executable=sys.executable, grounded_sam_root=str(root),
-                                 worker_path=str(worker), sample_interval_s=.01, debug_dir="", log_results=False)
+                                 worker_path=str(worker), distance_metric="pixel",
+                                 sample_interval_s=.01, debug_dir="", log_results=False)
         self.verifier = PlacementVerifier(config, str(root))
         self.addCleanup(self.temp.cleanup)
         self.addCleanup(self.verifier.close)
@@ -319,13 +362,18 @@ class PlacementVLACIntegrationTest(unittest.TestCase):
             "--teleop.port=FAKE", "--dataset.repo_id=local/test", "--dataset.single_task=generic placement",
             "--vlac.enable=true", "--vlac.placement.enable=true", "--vlac.placement.source_query=cup",
             "--vlac.placement.target_query=saucer", "--vlac.placement.relation=center_distance",
-            "--vlac.placement.center_distance_threshold_px=15", "--vlac.placement.localization_timeout_s=4",
+            "--vlac.placement.distance_metric=pixel",
+            "--vlac.placement.center_distance_threshold_px=15",
+            "--vlac.placement.center_distance_ratio_threshold=0.35",
+            "--vlac.placement.localization_timeout_s=4",
             "--vlac.placement.ring_max_seat_clearance_px=45",
             "--vlac.placement.ring_max_width_scale=1.8",
             "--vlac.placement.ring_track_max_center_jump_scale=1.4",
             "--vlac.placement.ring_track_min_iou=0.2",
         ])
+        self.assertEqual(config.vlac.placement.distance_metric, "pixel")
         self.assertEqual(config.vlac.placement.center_distance_threshold_px, 15)
+        self.assertAlmostEqual(config.vlac.placement.center_distance_ratio_threshold, 0.35)
         self.assertEqual(config.vlac.placement.localization_timeout_s, 4)
         self.assertEqual(config.vlac.placement.ring_max_seat_clearance_px, 45)
         self.assertEqual(config.vlac.placement.ring_max_width_scale, 1.8)
@@ -334,7 +382,11 @@ class PlacementVLACIntegrationTest(unittest.TestCase):
 
     def test_invalid_configuration_and_legacy_parameters(self):
         for kwargs in ({"confirm_samples": 1}, {"sample_interval_s": 0}, {"source_query": ""},
-                       {"center_distance_threshold_px": float("nan")}, {"localization_timeout_s": 0},
+                       {"distance_metric": "unknown"},
+                       {"center_distance_threshold_px": float("nan")},
+                       {"center_distance_ratio_threshold": 0},
+                       {"center_distance_ratio_threshold": float("nan")},
+                       {"localization_timeout_s": 0},
                        {"ring_max_seat_clearance_px": -1}, {"ring_max_width_scale": 1},
                        {"ring_max_area_scale": float("nan")},
                        {"ring_track_max_center_jump_scale": 1},
