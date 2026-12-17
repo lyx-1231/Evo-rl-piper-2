@@ -315,42 +315,77 @@ class GraspDiagnosisVLM:
             raise RuntimeError("Failed to JPEG-encode head frame for VLM diagnosis.")
         return base64.b64encode(buf.tobytes()).decode("ascii")
 
+    @staticmethod
+    def _as_bool(val: Any, default: bool = False) -> bool:
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            s = val.strip().lower()
+            if s in {"true", "1", "yes"}:
+                return True
+            if s in {"false", "0", "no"}:
+                return False
+            return default
+        if isinstance(val, (int, float)):
+            return bool(val)
+        return default
+
     def _build_prompt(self, candidate_objects: list[str], mode: str = "place_reset") -> str:
         obj_list = ", ".join(f'"{o}"' for o in candidate_objects)
+        default_obj = candidate_objects[0] if candidate_objects else "target"
         if mode == "grasp_lift":
             return (
                 "You are a robotic manipulation failure diagnosis router.\n"
                 f"Current task: {self.task}\n"
                 f"Allowed graspable target objects: [{obj_list}]\n"
-                "The robot arm has just retreated to its unobstructed observation pose (q_obs).\n"
-                "Inspect the camera image carefully and choose ONE of ONLY TWO options:\n"
-                "1. `GRASP_RECOVERY`: the gripper is empty (`object_in_gripper=false`) AND a target object "
-                "from the allowed list is lying on the table and needs to be grasped and lifted off the table.\n"
-                "2. `RETURN_TO_POLICY`: the object is ALREADY held inside the gripper (`object_in_gripper=true`), "
-                "or grasping is not needed.\n"
-                "If decision is `GRASP_RECOVERY`, set `target_object` to one exact string from the allowed list; "
-                "otherwise set `target_object` to null.\n"
-                "Respond with ONLY a single JSON object:\n"
-                '{"object_in_gripper": false, "tipped_over": false, "decision": "GRASP_RECOVERY", "target_object": "...", "reason": "..."}'
+                "Inspect the camera image step-by-step before deciding:\n"
+                "1. Check if the robot gripper fingers are currently clamping/holding the target object lifted off the table (`object_in_gripper=true`) or empty/separated from it (`object_in_gripper=false`).\n"
+                "2. Choose `GRASP_RECOVERY` ONLY when `object_in_gripper=false` AND a target object from the allowed list is lying on the table and needs to be grasped and lifted.\n"
+                "3. Choose `RETURN_TO_POLICY` if `object_in_gripper=true` or grasping is not needed.\n"
+                "If decision is `GRASP_RECOVERY`, set `target_object` to one exact string from the allowed list; otherwise set `target_object` to null.\n"
+                "Respond with ONLY a single valid JSON object (write `reason` FIRST before deciding):\n"
+                '{"reason": "step-by-step visual check", "object_in_gripper": false, "tipped_over": false, "decision": "GRASP_RECOVERY", "target_object": '
+                f'"{default_obj}"'
+                "}"
+            )
+        kettle_plate_hint = ""
+        if "kettle" in self.task.lower() and "plate" in self.task.lower():
+            kettle_plate_hint = (
+                "Visual appearance guide:\n"
+                "- `kettle`: a tall light-green cylindrical mug/kettle with a tan curved handle, a short tan spout, and a circular open top mouth.\n"
+                "- `green plate`: a flat round light-green saucer/coaster on the white tabletop.\n"
+                "- CRITICAL same-color occlusion rule: Because both the kettle and the plate are light-green, when the kettle is ALREADY sitting on (or overlapping) the green plate, "
+                "its base covers most of the plate (looking like a single green mug on a coaster, with NO second separate empty green plate anywhere else on the white table). "
+                "In that case `separate_empty_plate_visible=false` and `on_or_touching_plate=true` -> you MUST output `RETURN_TO_POLICY`!\n"
             )
         return (
             "You are a robotic manipulation failure diagnosis router.\n"
             f"Current task: {self.task}\n"
             f"Allowed graspable target objects: [{obj_list}]\n"
-            "The robot arm has just retreated to its unobstructed observation pose (q_obs).\n"
-            "Inspect the camera image carefully and choose ONE of ONLY TWO options:\n"
-            "1. `GRASP_RECOVERY`: choose this ONLY when ALL three conditions hold:\n"
-            "   (a) The gripper is empty (`object_in_gripper=false`, NOT holding the target object);\n"
-            "   (b) The target object (kettle) is UPRIGHT on the tabletop (`tipped_over=false`);\n"
-            "   (c) The target object is clearly SEPARATED from the green plate (NOT sitting on/in the green plate).\n"
-            "2. `RETURN_TO_POLICY`: choose this if ANY of the following holds:\n"
-            "   (a) The target object is ALREADY held inside the robot gripper (`object_in_gripper=true`);\n"
-            "   (b) The target object is already on the green plate;\n"
-            "   (c) The target object is tipped over / lying on its side (`tipped_over=true`).\n"
-            "If decision is `GRASP_RECOVERY`, set `target_object` to one exact string from the allowed list; "
-            "otherwise set `target_object` to null.\n"
-            "Respond with ONLY a single JSON object:\n"
-            '{"object_in_gripper": false, "tipped_over": false, "decision": "GRASP_RECOVERY", "target_object": "...", "reason": "..."}'
+            f"{kettle_plate_hint}"
+            "Inspect the camera image carefully through FOUR mandatory checks in `reason` BEFORE choosing `decision`:\n"
+            "Check 1 (`object_in_gripper`): Look closely at BOTH the kettle's circular top opening/rim AND the black robot base at the top-center edge of the white table:\n"
+            "  - Set `object_in_gripper=true` if a black gripper finger/jaw is inserted inside, clamping, or touching the top circular rim/opening of the object, OR if the object is lifted/hovering above the table (casting a blurry detached shadow below it) while the robot arm is rotated away from its parked top-center pose.\n"
+            "  - Set `object_in_gripper=false` ONLY if the object's circular top opening/rim is 100% clean and unobstructed by any black finger AND the object is resting directly on the tabletop.\n"
+            "Check 2 (`tipped_over`): Is the target object lying horizontally on its side on the table (`tipped_over=true`), or standing upright with its circular opening facing upward (`tipped_over=false`)?\n"
+            "Check 3 (`separate_empty_plate_visible`): Count the separate light-green items on the white tabletop:\n"
+            "  - Set `separate_empty_plate_visible=true` ONLY if you clearly see TWO completely separate green items separated by white tabletop: (1) the upright kettle AND (2) a completely EMPTY, uncovered flat round green plate sitting elsewhere on the white table.\n"
+            "  - Set `separate_empty_plate_visible=false` if there is only ONE green object/cluster on the white table (i.e. the kettle is already resting on or partially covering the green plate/coaster, with NO separate uncovered round green plate elsewhere).\n"
+            "Check 4 (`on_or_touching_plate`): Is the target object's base already sitting on, overlapping, or touching the green plate/coaster (`on_or_touching_plate=true`), or completely separated from the empty green plate by white tabletop (`on_or_touching_plate=false`)?\n\n"
+            "Decision rule:\n"
+            "- Choose `GRASP_RECOVERY` ONLY when ALL FOUR conditions hold simultaneously: "
+            "`object_in_gripper=false` AND `tipped_over=false` AND `separate_empty_plate_visible=true` AND `on_or_touching_plate=false`.\n"
+            "- Choose `RETURN_TO_POLICY` if ANY check violates this (`object_in_gripper=true` OR `tipped_over=true` OR `separate_empty_plate_visible=false` OR `on_or_touching_plate=true`).\n"
+            "Respond with ONLY a single valid JSON object (keep `reason` concise, <=35 words; write `reason` and the 4 boolean fields FIRST, then set `decision` and `target_object`; use JSON `true`/`false`/`null`):\n"
+            "- Format when ALL 4 checks pass:\n"
+            '{"reason": "1) top rim & arm: ...; 2) upright: ...; 3) two separate green items: ...; 4) on_plate: ...", '
+            '"object_in_gripper": false, "tipped_over": false, "separate_empty_plate_visible": true, "on_or_touching_plate": false, '
+            f'"decision": "GRASP_RECOVERY", "target_object": "{default_obj}"'
+            "}\n"
+            "- Format when ANY check fails:\n"
+            '{"reason": "1) top rim & arm: ...; 2) upright: ...; 3) two separate green items: ...; 4) on_plate: ...", '
+            '"object_in_gripper": false, "tipped_over": false, "separate_empty_plate_visible": false, "on_or_touching_plate": true, '
+            '"decision": "RETURN_TO_POLICY", "target_object": null}'
         )
 
     def _build_verify_prompt(self, target_object: str, has_before_image: bool = False) -> str:
@@ -435,7 +470,7 @@ class GraspDiagnosisVLM:
         payload = {
             "prompt": prompt,
             "images": imgs_b64,
-            "max_new_tokens": 256,
+            "max_new_tokens": 384,
         }
         req = urllib.request.Request(
             self.config.vlm_service_url,
@@ -471,13 +506,15 @@ class GraspDiagnosisVLM:
                 "reason": f"Unparseable VLM response: {raw_text.strip()[:160]}",
             }
 
-        in_gripper = bool(parsed.get("object_in_gripper", False))
-        tipped_over = bool(parsed.get("tipped_over", False))
+        in_gripper = self._as_bool(parsed.get("object_in_gripper"), default=False)
+        tipped_over = self._as_bool(parsed.get("tipped_over"), default=False)
+        empty_plate_visible = self._as_bool(parsed.get("separate_empty_plate_visible"), default=True)
+        on_plate = self._as_bool(parsed.get("on_or_touching_plate"), default=False)
         decision = str(parsed.get("decision", "RETURN_TO_POLICY")).strip().upper()
         target = parsed.get("target_object")
         reason = str(parsed.get("reason", "")).strip()
 
-        # Hard safety rules: never run grasp recovery if object is already held or tipped over.
+        # Hard safety rules: never run grasp recovery if object is already held, tipped over, or on the target plate.
         if in_gripper:
             decision = "RETURN_TO_POLICY"
             target = None
@@ -488,6 +525,11 @@ class GraspDiagnosisVLM:
             target = None
             if not reason:
                 reason = "Object is tipped over; returning to base policy (human intervention needed)."
+        elif on_plate or (not empty_plate_visible):
+            decision = "RETURN_TO_POLICY"
+            target = None
+            if not reason:
+                reason = "Object is already on/overlapping the target plate (no separate empty plate visible); returning to base policy."
 
         if decision in {"CONTINUE", "HUMAN_ESCALATE"}:
             decision = "RETURN_TO_POLICY"
@@ -517,6 +559,8 @@ class GraspDiagnosisVLM:
         return {
             "object_in_gripper": in_gripper,
             "tipped_over": tipped_over,
+            "separate_empty_plate_visible": empty_plate_visible,
+            "on_or_touching_plate": on_plate,
             "decision": decision,
             "target_object": target,
             "reason": reason,
@@ -526,7 +570,7 @@ class GraspDiagnosisVLM:
         parsed = self._extract_json_dict(raw_text)
         if parsed is None:
             return {"completed": False, "reason": f"Unparseable VLM verify response: {raw_text.strip()[:160]}"}
-        completed = bool(parsed.get("completed", False))
+        completed = self._as_bool(parsed.get("completed"), default=False)
         reason = str(parsed.get("reason", "")).strip()
         return {"completed": completed, "reason": reason}
 

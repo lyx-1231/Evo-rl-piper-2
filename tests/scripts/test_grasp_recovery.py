@@ -114,6 +114,20 @@ def test_vlm_two_option_guard_returns_to_policy_when_object_in_gripper() -> None
     assert parsed_tipped["decision"] == "RETURN_TO_POLICY"
     assert parsed_tipped["target_object"] is None
 
+    raw_on_plate = '{"reason": "on plate", "object_in_gripper": "false", "tipped_over": "false", "separate_empty_plate_visible": false, "on_or_touching_plate": true, "decision": "GRASP_RECOVERY", "target_object": "kettle"}'
+    parsed_on_plate = vlm._parse_response(raw_on_plate, ["kettle"])
+    assert parsed_on_plate["object_in_gripper"] is False
+    assert parsed_on_plate["tipped_over"] is False
+    assert parsed_on_plate["separate_empty_plate_visible"] is False
+    assert parsed_on_plate["on_or_touching_plate"] is True
+    assert parsed_on_plate["decision"] == "RETURN_TO_POLICY"
+    assert parsed_on_plate["target_object"] is None
+
+    raw_valid_pos = '{"reason": "1) clean rim; 2) upright; 3) two green items; 4) separated", "object_in_gripper": "false", "tipped_over": "false", "separate_empty_plate_visible": "true", "on_or_touching_plate": "false", "decision": "GRASP_RECOVERY", "target_object": "kettle"}'
+    parsed_valid_pos = vlm._parse_response(raw_valid_pos, ["kettle"])
+    assert parsed_valid_pos["decision"] == "GRASP_RECOVERY"
+    assert parsed_valid_pos["target_object"] == "kettle"
+
 
 def test_kettle_full_cycle_queries_cup_places_20cm_and_verifies_with_vlm() -> None:
     cfg = GraspRecoveryConfig(

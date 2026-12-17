@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="420" viewBox="0 0 1360 420" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif">
+  <defs>
+    <marker id="arr-dark" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#254061"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1E7E48"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#2570BE"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#C83B3B"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.8 L 8.5 5 L 0 8.2 z" fill="#B45F18"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1360" height="420" fill="#FFFFFF"/>
+
+  <!-- Left Minimalist Pipeline -->
+  <rect x="28" y="96" width="216" height="74" rx="12" fill="#E8F2FC" stroke="#2B74C2" stroke-width="2.3"/>
+  <text x="136" y="140" text-anchor="middle" font-size="18" font-weight="bold" fill="#16467E">VLAC 实时进度评估</text>
+
+  <path d="M 136 170 L 136 226" fill="none" stroke="#254061" stroke-width="2.8" marker-end="url(#arr-dark)"/>
+
+  <rect x="28" y="232" width="216" height="74" rx="12" fill="#F6F9FC" stroke="#367AC4" stroke-width="2.2"/>
+  <text x="136" y="276" text-anchor="middle" font-size="18" font-weight="bold" fill="#1A4F8B">滑动中位数平滑</text>
+
+  <path d="M 244 269 L 292 269" fill="none" stroke="#254061" stroke-width="2.8" marker-end="url(#arr-dark)"/>
+
+  <!-- Center Chart Frame -->
+  <rect x="298" y="20" width="746" height="380" rx="14" fill="#FFFFFF" stroke="#C5D3E2" stroke-width="2"/>
+
+  <!-- Compact Legend -->
+  <line x1="454" y1="42" x2="488" y2="42" stroke="#8FA8C4" stroke-width="2" stroke-dasharray="4,3"/>
+  <text x="495" y="47" font-size="13.5" fill="#526273">实时进度</text>
+  <line x1="578" y1="42" x2="614" y2="42" stroke="#2570BE" stroke-width="3.6"/>
+  <text x="622" y="47" font-size="13.5" font-weight="600" fill="#1D4E89">平滑进度（正常）</text>
+  <line x1="756" y1="42" x2="792" y2="42" stroke="#CE3B3B" stroke-width="3.6"/>
+  <text x="800" y="47" font-size="13.5" font-weight="600" fill="#A62828">平滑进度（停滞）</text>
+
+  <!-- 1. Startup Grace Band -->
+  <rect x="368.0" y="62.0" width="108.8" height="286.0" fill="#EFF3F8"/>
+  <line x1="476.8" y1="62.0" x2="476.8" y2="348.0" stroke="#9AA8B8" stroke-width="1.8" stroke-dasharray="6,5"/>
+  <text x="422.4" y="196" text-anchor="middle" font-size="13.5" font-weight="600" fill="#5A6878">初始启动</text>
+  <text x="422.4" y="216" text-anchor="middle" font-size="13.5" font-weight="600" fill="#5A6878">宽限期</text>
+
+  <!-- 2. Sliding Monitoring Window Band -->
+  <rect x="579.2" y="222.2" width="230.4" height="125.8" fill="#FFF5EC"/>
+  <line x1="579.2" y1="222.2" x2="579.2" y2="348.0" stroke="#DF9A5C" stroke-width="1.6" stroke-dasharray="5,4"/>
+  <line x1="809.6" y1="222.2" x2="809.6" y2="348.0" stroke="#D87A7A" stroke-width="1.6" stroke-dasharray="5,4"/>
+  <path d="M 587.2 304.0 L 801.6 304.0" fill="none" stroke="#B45F18" stroke-width="1.8" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>
+  <text x="694.4" y="330.0" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#B45F18">滑动监测时间窗</text>
+
+  <!-- 3. Continuous Confirmation Band (Stall) -->
+  <rect x="809.6" y="222.2" width="102.4" height="125.8" fill="#FDE9E9"/>
+  <line x1="912.0" y1="222.2" x2="912.0" y2="348.0" stroke="#CE4444" stroke-width="1.6" stroke-dasharray="5,4"/>
+  <path d="M 816.6 304.0 L 905.0 304.0" fill="none" stroke="#B82E2E" stroke-width="1.8" marker-start="url(#arr-red)" marker-end="url(#arr-red)"/>
+  <text x="860.8" y="330.0" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#B82E2E">持续确认时段</text>
+
+  <!-- High-Progress Confirmation Band (Top) -->
+  <rect x="841.6" y="62.0" width="128.0" height="45.2" fill="#E6F7ED"/>
+  <line x1="841.6" y1="62.0" x2="841.6" y2="107.2" stroke="#2E945E" stroke-width="1.5" stroke-dasharray="4,4"/>
+  <path d="M 848.6 123.2 L 962.6 123.2" fill="none" stroke="#1E7E48" stroke-width="1.7" marker-start="url(#arr-green)" marker-end="url(#arr-green)"/>
+  <text x="905.6" y="142.2" text-anchor="middle" font-size="13" font-weight="bold" fill="#186A3E">持续确认时段</text>
+
+  <!-- 4. High-Progress Gate Threshold Line -->
+  <line x1="368.0" y1="107.2" x2="1008.0" y2="107.2" stroke="#2B935B" stroke-width="2.4" stroke-dasharray="9,6"/>
+  <text x="556.0" y="97.2" text-anchor="middle" font-size="14" font-weight="bold" fill="#186A3E">高进度门控阈值线</text>
+
+  <!-- Axes -->
+  <line x1="368" y1="62" x2="368" y2="348" stroke="#465668" stroke-width="2.4"/>
+  <line x1="368" y1="348" x2="1020" y2="348" stroke="#465668" stroke-width="2.4"/>
+  <text x="356" y="353" text-anchor="end" font-size="13.5" fill="#5A6878">0</text>
+  <text x="356" y="112.2" text-anchor="end" font-size="13.5" font-weight="bold" fill="#186A3E">90</text>
+  <text x="356" y="72" text-anchor="end" font-size="13.5" fill="#5A6878">100</text>
+  <text x="324" y="205.0" text-anchor="middle" font-size="16" font-weight="bold" fill="#1C2430" transform="rotate(-90 324 205.0)">任务进度</text>
+  <text x="688.0" y="384" text-anchor="middle" font-size="16" font-weight="bold" fill="#1C2430">执行时间 t</text>
+
+  <!-- Raw Jagged Progress Curves -->
+  <polyline points="368.0,323.7 381.7,325.8 395.3,327.2 409.0,336.0 422.7,312.5 436.4,329.6 450.0,324.7 463.7,320.0 477.4,309.4 491.1,328.2 504.7,306.5 518.4,324.9 532.1,305.8 545.7,307.4 559.4,281.8 573.1,293.7 586.8,267.6 600.4,270.3 614.1,257.3 627.8,265.9 641.5,238.2 655.1,248.6 668.8,225.4 682.5,215.6 696.1,188.0 709.8,192.8 723.5,179.8 737.2,145.0 750.8,151.6 764.5,155.6 778.2,132.1 791.9,143.7 805.5,128.4 819.2,118.3 832.9,102.1 846.5,110.6 860.2,106.8 873.9,91.1 887.6,95.0 901.2,100.2 914.9,86.6 928.6,83.3 942.3,95.7 955.9,84.6 969.6,78.6" fill="none" stroke="#96B8DC" stroke-width="1.8" stroke-dasharray="4,3"/>
+  <polyline points="368.0,332.6 381.6,313.9 395.2,322.2 408.8,293.7 422.4,298.4 436.0,295.8 449.6,279.7 463.2,286.1 476.8,281.7 490.4,271.6 504.0,272.8 517.6,275.8 531.2,254.0 544.8,273.4 558.4,241.2 572.0,256.8 585.6,263.3 599.2,257.7 612.8,253.7 626.4,279.0 640.0,255.3 653.6,251.3 667.2,266.2 680.8,243.6 694.4,241.4 708.0,253.3 721.6,248.4 735.2,250.2 748.8,273.4 762.4,243.7 776.0,242.5 789.6,256.6 803.2,244.4 816.8,261.5 830.4,247.9 844.0,248.8 857.6,252.4 871.2,251.7 884.8,241.2 898.4,261.5 912.0,244.1" fill="none" stroke="#E59898" stroke-width="1.8" stroke-dasharray="4,3"/>
+
+  <!-- Smoothed Progress Curves -->
+  <polyline points="368.0,328.9 381.7,328.2 395.3,327.4 409.0,326.4 422.7,325.3 436.4,323.9 450.0,322.3 463.7,320.4 477.4,318.2 491.1,315.5 504.7,312.4 518.4,308.8 532.1,304.5 545.7,299.7 559.4,294.1 573.1,287.7 586.8,280.6 600.4,272.6 614.1,263.8 627.8,254.3 641.5,244.1 655.1,233.2 668.8,222.0 682.5,210.4 696.1,198.8 709.8,187.3 723.5,176.1 737.2,165.4 750.8,155.2 764.5,145.8 778.2,137.2 791.9,129.4 805.5,122.4 819.2,116.2 832.9,110.8 846.5,106.0 860.2,101.9 873.9,98.4 887.6,95.4 901.2,92.8 914.9,90.6 928.6,88.8 942.3,87.2 955.9,85.9 969.6,84.8" fill="none" stroke="#2570BE" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <polyline points="368.0,332.3 381.6,320.9 395.2,311.1 408.8,302.9 422.4,296.3 436.0,291.0 449.6,286.6 463.2,282.9 476.8,279.4 490.4,275.9 504.0,272.4 517.6,268.9 531.2,265.7 544.8,262.9 558.4,260.8 572.0,259.5 585.6,258.8 599.2,258.5 612.8,258.4 626.4,258.2 640.0,257.6 653.6,256.7 667.2,255.4 680.8,253.9 694.4,252.6 708.0,251.7 721.6,251.3 735.2,251.5 748.8,252.1 762.4,252.8 776.0,253.4 789.6,253.6 803.2,253.3 816.8,252.6 830.4,251.6 844.0,250.6 857.6,249.8 871.2,249.5 884.8,249.7 898.4,250.4 912.0,251.3" fill="none" stroke="#CE3B3B" stroke-width="4.0" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Anchor Dots -->
+  <circle cx="969.6" cy="84.8" r="6.5" fill="#1E8A4C" stroke="#FFFFFF" stroke-width="2"/>
+  <circle cx="732.8" cy="168.7" r="6.0" fill="#2570BE" stroke="#FFFFFF" stroke-width="2"/>
+  <circle cx="912.0" cy="251.3" r="6.5" fill="#C83232" stroke="#FFFFFF" stroke-width="2"/>
+
+  <!-- Right Straight Arrows & 3 Minimalist Output Pills -->
+  <path d="M 977.6 84.8 L 1084 84.8" fill="none" stroke="#1E7E48" stroke-width="3.0" marker-end="url(#arr-green)"/>
+  <rect x="1090" y="54.8" width="242" height="60" rx="12" fill="#EAF8F0" stroke="#2B935B" stroke-width="2.4"/>
+  <text x="1211" y="91.8" text-anchor="middle" font-size="18" font-weight="bold" fill="#16653A">高进度门控信号</text>
+
+  <path d="M 740.8 168.7 L 1084 168.7" fill="none" stroke="#2570BE" stroke-width="2.8" stroke-dasharray="7,5" marker-end="url(#arr-blue)"/>
+  <rect x="1090" y="138.7" width="242" height="60" rx="12" fill="#EDF5FD" stroke="#2B74C2" stroke-width="2.4"/>
+  <text x="1211" y="175.7" text-anchor="middle" font-size="18" font-weight="bold" fill="#16467E">进度正常推进</text>
+
+  <path d="M 920.0 251.3 L 1084 251.3" fill="none" stroke="#C83B3B" stroke-width="3.0" marker-end="url(#arr-red)"/>
+  <rect x="1090" y="221.3" width="242" height="60" rx="12" fill="#FDF0F0" stroke="#CE4444" stroke-width="2.4"/>
+  <text x="1211" y="258.3" text-anchor="middle" font-size="18" font-weight="bold" fill="#A62626">停滞干预告警</text>
+</svg>

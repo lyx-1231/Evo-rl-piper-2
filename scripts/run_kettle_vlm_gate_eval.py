@@ -224,6 +224,9 @@ def main() -> None:
         ]
     )
     (out_dir / "vlm_gate_table.md").write_text(md_table + "\n", encoding="utf-8")
+    print("\n--- Pre-Diagnose Subcategory Accuracy ---")
+    for k, v in summary["pre_diagnose"]["subcategory_accuracy"].items():
+        print(f"  {k:28s}: {v}")
     print("\n" + md_table + f"\n\n结果已保存至: {out_dir}\n")
 
 
